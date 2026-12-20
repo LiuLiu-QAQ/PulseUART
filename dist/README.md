@@ -42,6 +42,9 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 > **系统要求**：Windows 10 / 11（x64），支持 DirectX 11 的显卡与驱动。  
 > **洁净设计**：`log\` 目录与 `ProgramLogs.txt` 均按需创建，启动软件不会产生多余空文件。
 
+> [!WARNING]
+> **实机测试说明**：当前版本已完成软件构建、单元测试与桌面界面验证，部分烧录链路（如 STM32 F1 / F2 / F4 读/写保护与选项字节操作、经典蓝牙 SPP 及 Wi-Fi TCP 无线烧录）与部分 USB 转串口硬件尚未完成全面实机端到端测试。执行擦除、选项字节写入或保护切换等敏感操作前，请结合目标开发板与 BootLoader 实际情况备份并谨慎验证；欢迎通过 [Issues](https://github.com/LiuLiu-QAQ/PulseUART/issues) 反馈实测结果。
+
 ---
 
 ## 核心功能
