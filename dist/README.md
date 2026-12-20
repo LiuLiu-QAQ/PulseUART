@@ -51,7 +51,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 
 | 模块 | 主要能力 |
 | --- | --- |
-| **串口调试** | 自动枚举 COM 口并显示设备名；支持 5/6/7/8 数据位、None/Odd/Even 校验、1/2 停止位、RTS/CTS 与 XON/XOFF 流控；实时 RX/TX 速率与波形 |
+| **串口调试** | 自动枚举 COM 口并显示设备名；支持 5/6/7/8 数据位、None/Odd/Even 校验、1/2 停止位、RTS/CTS 与 XON/XOFF 流控；任务管理器风格 RX/TX 速率网格图、可拖拽分栏、快捷指令收藏与 TXT/CSV 导出 |
 | **日志与筛选** | 毫秒级时间戳、UTF-8 / GB18030(GBK)、ANSI 去色与控制符转义、空闲断行、16 字节 HEX、同步保存 `.bin`；支持包含 / 排除 / 正则实时筛选，磁盘日志始终完整 |
 | **有线烧录** | 默认兼容 **FlyMcu V0.2188**（STM32F1 / F2 / F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、INI 导入、读 FLASH；保留 **WHEELTEC IAP** 模式 |
 | **无线烧录** | 复用 Windows 已配对的蓝牙 SPP 传出 COM 口（避免双连接冲突），或通过 Wi-Fi TCP 直连；异步线程隔离，EOF 快速失败，显示耗时、重试与丢包率 |
@@ -71,6 +71,14 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 
 <img src="docs/images/preview-wireless-flash.png" alt="PulseUART 无线烧录界面" width="100%">
 
+### 设置（外观与性能 / 日志 / 安全）
+集中管理深色主题、精简动效开关、日志缓存上限、时间戳格式、速率网格与高危烧录二次确认；更改自动持久化到本地。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/preview-settings-dark.png">
+  <img src="docs/images/preview-settings-light.png" alt="PulseUART 设置界面" width="100%">
+</picture>
+
 ---
 
 ## 技术手册
@@ -87,7 +95,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 | 正则表达式 | 标准正则语法 | `^\[(WARN|ERROR)\]`、`temp=\d+` |
 
 - 默认不区分大小写，可勾选 **区分大小写**；输入后约 250 ms 自动生效。
-- 窗口仅缓存最近 4000 条预览；`.log` 与 `.bin` 磁盘文件始终完整。
+- 窗口默认缓存最近 4000 条预览（可在「设置」中切换 `2000` / `4000` / `10000` / `20000`）；`.log` 与 `.bin` 磁盘文件始终完整。
 
 </details>
 
@@ -171,7 +179,7 @@ PulseUART/
 │   ├── src/
 │   │   ├── main.rs         应用状态、入口、事件轮询与业务动作
 │   │   ├── author_cards.rs 作者名片资源、SVG 预处理与非线性缓动
-│   │   ├── ui/             模块化界面（chrome / debug_page / flash_page / about_page / helpers）
+│   │   ├── ui/             模块化界面（chrome / debug_page / flash_page / settings_page / about_page / helpers）
 │   │   ├── backend.rs      串口线程、日志解析、筛选与有界队列
 │   │   ├── model.rs        配置迁移、INI 解析与 ProgramLogs 懒创建
 │   │   ├── flash.rs        WHEELTEC BootLoader / IAP 协议
