@@ -8,16 +8,13 @@
 
 <p>
   <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases/latest"><img src="https://img.shields.io/github/v/release/LiuLiu-QAQ/PulseUART?label=Release&color=0067C0&style=flat-square" alt="最新版本"></a>
-  <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases"><img src="https://img.shields.io/github/downloads/LiuLiu-QAQ/PulseUART/total?label=Downloads&color=2EA44F&style=flat-square" alt="下载量"></a>
   <img src="https://img.shields.io/badge/Windows%2010%2F11-x64-0F172A?style=flat-square" alt="Windows 10/11 x64">
-  <img src="https://img.shields.io/badge/Rust-GPUI%20Kit%20%C2%B7%20DX11-3AA0F3?style=flat-square" alt="Rust + GPUI Kit">
 </p>
 
 <p>
   <a href="#快速开始">快速开始</a> ·
   <a href="#核心功能">核心功能</a> ·
   <a href="#界面预览">界面预览</a> ·
-  <a href="#技术手册">技术手册</a> ·
   <a href="#从源码构建">构建</a> ·
   <a href="#作者与致谢">作者</a>
 </p>
@@ -28,8 +25,6 @@
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/preview-debug-dark.png">
   <img src="docs/images/preview-debug-light.png" alt="PulseUART 串口调试主界面" width="100%">
 </picture>
-
-<br>
 
 PulseUART（原名 SerialLog Studio）使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日志采集、实时筛选、命令发送、STM32 系统 BootLoader（FlyMcu V0.2188 兼容）有线烧录与蓝牙/Wi-Fi 无线烧录整合进单个无控制台黑框的便携 EXE 中。
 
