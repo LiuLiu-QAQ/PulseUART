@@ -239,11 +239,47 @@ impl PulseUartApp {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("支持文本 / HEX / 定时发送"),
+                            .child("支持文本 / HEX / 定时发送（Ctrl+Enter 发送）"),
                     )
                     .child(div().flex_1())
                     .child(div().text_xs().text_color(muted).child(timed_status)),
             )
+            .when(!self.settings.send_history.is_empty(), |this| {
+                let history_items: Vec<String> =
+                    self.settings.send_history.iter().take(5).cloned().collect();
+                this.child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .overflow_x_hidden()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.5))
+                                .text_color(muted)
+                                .child("历史："),
+                        )
+                        .children(history_items.into_iter().enumerate().map(|(idx, cmd)| {
+                            let preview: String = if cmd.chars().count() > 16 {
+                                let head: String = cmd.chars().take(15).collect();
+                                format!("{head}…")
+                            } else {
+                                cmd.replace('\n', "↵")
+                            };
+                            Button::new(("send-history-chip", idx))
+                                .outline()
+                                .small()
+                                .label(preview)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let value = cmd.clone();
+                                    this.send_input.update(cx, |state, cx| {
+                                        state.set_value(value, window, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                        })),
+                )
+            })
             .child(Textarea::new(&self.send_input).h(px(96.)).w_full())
             .child(
                 h_flex()
@@ -385,6 +421,93 @@ impl PulseUartApp {
                             .w_full()
                             .placeholder("选择串口"),
                     ))
+                    .when(
+                        self.ports
+                            .iter()
+                            .all(|port| port.name != self.settings.port_name),
+                        |this| {
+                            this.child(
+                                div()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(cx.theme().muted.opacity(0.28))
+                                    .text_size(px(11.))
+                                    .text_color(muted)
+                                    .child("未检测到串口 · 插入设备后自动识别型号、VID:PID 与挂载路径"),
+                            )
+                        },
+                    )
+                    .when_some(
+                        self.ports
+                            .iter()
+                            .find(|port| port.name == self.settings.port_name)
+                            .cloned(),
+                        |this, port| {
+                            let chip_or_kind = port
+                                .chip_hint
+                                .clone()
+                                .unwrap_or_else(|| port.kind.clone());
+                            let chain_text = if port.parent_chain.is_empty() {
+                                None
+                            } else {
+                                Some(port.parent_chain.join(" → "))
+                            };
+                            this.child(
+                                v_flex()
+                                    .gap_1()
+                                    .px_2p5()
+                                    .py_2()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(cx.theme().muted.opacity(0.35))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .text_color(cx.theme().foreground)
+                                                    .truncate()
+                                                    .child(chip_or_kind),
+                                            )
+                                            .child(div().flex_1())
+                                            .when_some(port.vid_pid.clone(), |row, vp| {
+                                                row.child(
+                                                    div()
+                                                        .font_family("Cascadia Mono")
+                                                        .text_size(px(10.5))
+                                                        .text_color(cx.theme().primary)
+                                                        .child(vp),
+                                                )
+                                            }),
+                                    )
+                                    .when_some(port.serial_number.clone(), |card, sn| {
+                                        card.child(
+                                            div()
+                                                .font_family("Cascadia Mono")
+                                                .text_size(px(10.))
+                                                .text_color(muted)
+                                                .truncate()
+                                                .child(format!("SN: {sn}")),
+                                        )
+                                    })
+                                    .when_some(chain_text, |card, chain| {
+                                        card.child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(muted)
+                                                .child(format!("↳ {chain}")),
+                                        )
+                                    }),
+                            )
+                        },
+                    )
                     .child(field(
                         "波特率",
                         muted,

@@ -23,13 +23,12 @@ pub struct AuroraBlob {
 }
 
 pub struct AuthorCardAssets {
-    pub overlays: [Arc<RenderImage>; 4],
-    pub ll_light_blobs: Vec<AuroraBlob>,
-    pub ll_dark_blobs: Vec<AuroraBlob>,
-    pub nk_light_blobs: Vec<AuroraBlob>,
-    pub nk_dark_blobs: Vec<AuroraBlob>,
-    pub nk_wave_light: [Arc<RenderImage>; 2],
-    pub nk_wave_dark: [Arc<RenderImage>; 2],
+    pub dark: bool,
+    pub ll_overlay: Arc<RenderImage>,
+    pub nk_overlay: Arc<RenderImage>,
+    pub ll_blobs: Vec<AuroraBlob>,
+    pub nk_blobs: Vec<AuroraBlob>,
+    pub nk_waves: [Arc<RenderImage>; 2],
 }
 
 pub fn aurora_wave(t: f32, period: f32) -> f32 {
@@ -41,6 +40,9 @@ pub fn aurora_wave(t: f32, period: f32) -> f32 {
 
 pub const ABOUT_CARD_EXPAND_SECS: f32 = 0.48;
 pub const ABOUT_CARD_COLLAPSE_SECS: f32 = 0.40;
+pub const ABOUT_CARD_WRITE_EXPAND_SECS: f32 = 1.05;
+pub const ABOUT_CARD_WRITE_DELAY_SECS: f32 = 0.16;
+pub const ABOUT_CARD_WRITE_COLLAPSE_SECS: f32 = 0.30;
 
 /// Normalized exponential ease-out (k = -6.0, close to cubic-bezier(0.22, 1, 0.36, 1)).
 /// Quick, responsive lift with a long, graceful deceleration tail.
@@ -114,15 +116,21 @@ fn strip_balanced_group(input: &str, open_marker: &str) -> String {
 pub fn strip_svg_aurora_layer(svg: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(svg).ok()?;
     let mut out = text.to_string();
-    // Remove solid card background rect so live GPUI aurora blobs shine through
-    if let Some(bg_pos) = out.find(r##"<rect width="720" height="192" fill="#"##) {
-        if let Some(end_rel) = out[bg_pos..].find("/>") {
-            let end = bg_pos + end_rel + 2;
-            out.replace_range(bg_pos..end, "");
+    // Remove solid card background and static wash rects so live GPUI aurora blobs shine through
+    for prefix in [
+        r##"<rect width="720" height="192" fill="#"##,
+        r#"<rect width="720" height="192" fill="url(#pu-ll-wash)"#,
+        r#"<rect width="720" height="192" fill="url(#pu-nk-wash)"#,
+    ] {
+        if let Some(bg_pos) = out.find(prefix) {
+            if let Some(end_rel) = out[bg_pos..].find("/>") {
+                let end = bg_pos + end_rel + 2;
+                out.replace_range(bg_pos..end, "");
+            }
         }
     }
-    out = strip_balanced_group(&out, r#"<g class="fl">"#);
-    out = strip_balanced_group(&out, r#"<g class="kl">"#);
+    out = strip_balanced_group(&out, r#"<g class="ll-ambient">"#);
+    out = strip_balanced_group(&out, r#"<g class="nk-ambient">"#);
     // Strip static wave paths on Koala card so live scrolling ribbons animate cleanly
     for wave_prefix in [r#"<path d="M0 166 "#, r#"<path d="M0 176 "#] {
         if let Some(wp) = out.find(wave_prefix) {
@@ -130,6 +138,14 @@ pub fn strip_svg_aurora_layer(svg: &[u8]) -> Option<Vec<u8>> {
                 let end = wp + end_rel + 2;
                 out.replace_range(wp..end, "");
             }
+        }
+    }
+    // Strip embedded JPEG avatar so GPUI renders a single shared-element avatar
+    // that smoothly morphs (position + scale) between compact and full states.
+    if let Some(av_pos) = out.find(r#"<image href="data:image/jpeg;base64,"#) {
+        if let Some(end_rel) = out[av_pos..].find("/>") {
+            let end = av_pos + end_rel + 2;
+            out.replace_range(av_pos..end, "");
         }
     }
     // Strip small text badges/subtitles/chips so GPUI renders them with crisp native DirectWrite ClearType
@@ -210,12 +226,17 @@ mod tests {
         ] {
             let stripped = strip_svg_aurora_layer(raw).expect("valid utf8 svg");
             let text = std::str::from_utf8(&stripped).expect("utf8 output");
+            assert!(!text.contains(r#"<g class="ll-ambient">"#));
+            assert!(!text.contains(r#"<g class="nk-ambient">"#));
             assert!(!text.contains(r#"<g class="fl">"#));
-            assert!(!text.contains(r#"<g class="kl">"#));
+            assert!(!text.contains(r#"id="fg""#));
+            assert!(!text.contains(r#"id="fc""#));
+            assert!(!text.contains(r#"id="fp""#));
             assert!(!text.contains(r##"<rect width="720" height="192" fill="#"##));
             assert!(!text.contains("项目起草"));
             assert!(!text.contains("图标设计"));
             assert!(!text.contains(&format!(">{name_marker}</text>")));
+            assert!(!text.contains(r#"<image href="data:image/jpeg;base64,"#));
             assert!(text.contains("</svg>"));
             renderer
                 .render_single_frame(&stripped, 0.5)

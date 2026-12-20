@@ -186,11 +186,20 @@ fn log(events: &Sender<FlashEvent>, message: impl Into<String>) {
     let _ = events.send(FlashEvent::Log(line));
 }
 
-fn progress(events: &Sender<FlashEvent>, percent: f32, completed: usize, total: usize) {
+fn progress(
+    events: &Sender<FlashEvent>,
+    percent: f32,
+    completed: usize,
+    total: usize,
+    bytes_done: usize,
+    bytes_total: usize,
+) {
     let _ = events.send(FlashEvent::Progress {
         percent: percent.clamp(0.0, 100.0),
         sent_packets: completed,
         total_packets: total,
+        bytes_done,
+        bytes_total,
     });
 }
 
@@ -658,6 +667,11 @@ fn program(
         0
     };
     let total_units = write_chunks + verify_chunks;
+    let total_bytes = if verify {
+        image.data.len().saturating_mul(2)
+    } else {
+        image.data.len()
+    };
     let mut completed_units = 0usize;
 
     for (index, chunk) in padded.chunks(256).enumerate() {
@@ -667,7 +681,8 @@ fn program(
         completed_units += 1;
         let percent =
             completed_units as f32 / total_units.max(1) as f32 * if verify { 80.0 } else { 100.0 };
-        progress(events, percent, completed_units, total_units);
+        let bytes_done = (offset + chunk.len()).min(image.data.len());
+        progress(events, percent, completed_units, total_units, bytes_done, total_bytes);
     }
     log(events, format!("程序写入完成：{} 字节。", image.data.len()));
 
@@ -694,7 +709,8 @@ fn program(
             let percent = 80.0
                 + completed_units.saturating_sub(write_chunks) as f32 / verify_chunks.max(1) as f32
                     * 20.0;
-            progress(events, percent, completed_units, total_units);
+            let bytes_done = image.data.len() + (offset + expected.len()).min(image.data.len());
+            progress(events, percent, completed_units, total_units, bytes_done, total_bytes);
         }
         log(events, "回读校验成功。");
     }
@@ -730,14 +746,16 @@ fn program(
     }
     let _ = link.leave_bootloader();
 
-    progress(events, 100.0, total_units.max(1), total_units.max(1));
+    progress(events, 100.0, total_units.max(1), total_units.max(1), total_bytes, total_bytes);
     let elapsed_secs = started.elapsed().as_secs_f32();
+    let avg_rate = crate::backend::format_rate(total_bytes as f64 / elapsed_secs.max(0.001) as f64);
     let message = format!(
-        "编程成功：{}（{} 字节{}，耗时 {:.1}s）。",
+        "编程成功：{}（{} 字节{}，耗时 {:.1}s，平均 {}）。",
         image.file_name,
         image.data.len(),
         if verify { "，已校验" } else { "" },
-        elapsed_secs
+        elapsed_secs,
+        avg_rate
     );
     log(events, &message);
     Ok(message)
@@ -774,6 +792,8 @@ fn read_flash(
             (chunk_index + 1) as f32 / total_chunks as f32 * 100.0,
             chunk_index + 1,
             total_chunks,
+            data.len(),
+            size,
         );
     }
     fs::write(output_path, &data)

@@ -22,7 +22,7 @@ use gpui_kit::*;
 use crate::backend;
 use crate::model::{program_log_path, read_program_log_lines};
 use crate::ui::{classify_flash_line_color, field};
-use crate::{IspSubTab, PendingDangerAction, PulseUartApp};
+use crate::{IspSubTab, Page, PendingDangerAction, PulseUartApp};
 
 impl PulseUartApp {
     pub(crate) fn render_firmware_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -96,9 +96,22 @@ impl PulseUartApp {
                     } else {
                         cx.theme().warning.opacity(0.45)
                     })
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        this.handle_dropped_firmware(paths.paths(), cx);
+                    }))
                     .bg(cx.theme().muted.opacity(0.35))
                     .child(div().text_sm().font_medium().truncate().child(name))
-                    .child(div().text_xs().text_color(muted).truncate().child(detail)),
+                    .child(div().text_xs().text_color(muted).truncate().child(detail))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(muted.opacity(0.8))
+                            .child(if self.settings.wired_protocol == 1 && self.page == Page::WiredFlash {
+                                "支持拖入 .hex / .bin / .s19 固件文件"
+                            } else {
+                                "支持拖入 .bin 固件文件"
+                            }),
+                    ),
             )
             .when(self.settings.wired_protocol == 0, |this| {
                 this.child(field(
@@ -278,7 +291,58 @@ impl PulseUartApp {
                                                 self.flash_running && self.flash_total_packets == 0,
                                             )
                                             .w_full(),
-                                    ),
+                                    )
+                                    .when(self.flash_bytes_total > 0, |this| {
+                                        let elapsed = if self.flash_running {
+                                            self.flash_started_at
+                                                .map(|t| t.elapsed().as_secs_f32())
+                                                .unwrap_or(self.flash_elapsed_secs)
+                                        } else {
+                                            self.flash_elapsed_secs
+                                        };
+                                        let speed_text = if self.flash_speed_bps > 0.0 {
+                                            backend::format_rate(self.flash_speed_bps)
+                                        } else {
+                                            "-- B/s".into()
+                                        };
+                                        let bytes_text = format!(
+                                            "{} / {}",
+                                            backend::format_bytes(self.flash_bytes_done as u64),
+                                            backend::format_bytes(self.flash_bytes_total as u64)
+                                        );
+                                        let eta_text = self
+                                            .flash_eta_secs
+                                            .filter(|_| self.flash_running && percent < 100.0)
+                                            .map(|s| format!(" · 剩余 ~{s:.1}s"));
+                                        this.child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .font_family("Cascadia Mono")
+                                                .text_size(px(11.))
+                                                .child(
+                                                    div()
+                                                        .font_semibold()
+                                                        .text_color(cx.theme().primary)
+                                                        .child(speed_text),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_color(muted)
+                                                        .child(bytes_text),
+                                                )
+                                                .child(div().flex_1())
+                                                .child(
+                                                    div()
+                                                        .text_color(muted)
+                                                        .child(format!(
+                                                            "已用 {:.1}s{}",
+                                                            elapsed,
+                                                            eta_text.unwrap_or_default()
+                                                        )),
+                                                ),
+                                        )
+                                    }),
                             ),
                     ),
             )
@@ -1011,6 +1075,9 @@ impl PulseUartApp {
             .items_start()
             .gap_3()
             .p_4()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.handle_dropped_firmware(paths.paths(), cx);
+            }))
             .child(left_panel)
             .child(self.render_flash_output_card(
                 "STM32 ISP 进度",

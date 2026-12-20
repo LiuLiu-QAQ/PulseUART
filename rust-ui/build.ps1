@@ -54,6 +54,12 @@ $readme = Join-Path $repoDir 'README.md'
 if (Test-Path -LiteralPath $readme) {
     Copy-Item -LiteralPath $readme -Destination (Join-Path $distDir 'README.md') -Force
 }
+foreach ($noticeFile in @('LICENSE', 'THIRD-PARTY-NOTICES.md')) {
+    $srcNotice = Join-Path $repoDir $noticeFile
+    if (Test-Path -LiteralPath $srcNotice) {
+        Copy-Item -LiteralPath $srcNotice -Destination (Join-Path $distDir $noticeFile) -Force
+    }
+}
 
 $hash = Get-FileHash -LiteralPath $distExe -Algorithm SHA256
 Set-Content -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt') -Value ("{0} *PulseUART.exe" -f $hash.Hash.ToLowerInvariant()) -Encoding ASCII

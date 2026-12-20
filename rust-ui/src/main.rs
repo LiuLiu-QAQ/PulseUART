@@ -36,8 +36,9 @@ use smol::Timer;
 use author_cards::{
     AVATAR_KOALA_JPG, AVATAR_LIULIU_JPG, AuthorCardAssets, AuroraBlob, KOALA_CARD_DARK_SVG,
     KOALA_CARD_LIGHT_SVG, LIULIU_CARD_DARK_SVG, LIULIU_CARD_LIGHT_SVG, ABOUT_CARD_COLLAPSE_SECS,
-    ABOUT_CARD_EXPAND_SECS, interpolate_card_expand, make_aurora_blob_svg, make_scrolling_wave_svg,
-    strip_svg_aurora_layer,
+    ABOUT_CARD_EXPAND_SECS, ABOUT_CARD_WRITE_COLLAPSE_SECS, ABOUT_CARD_WRITE_DELAY_SECS,
+    ABOUT_CARD_WRITE_EXPAND_SECS, ease_in_out_cubic, interpolate_card_expand,
+    make_aurora_blob_svg, make_scrolling_wave_svg, strip_svg_aurora_layer,
 };
 use ui::{
     apply_brand_theme, flash_baud_values, isp_baud_values, make_select, packet_size_from_setting,
@@ -241,6 +242,13 @@ pub(crate) struct PulseUartApp {
     pub(crate) flash_progress: f32,
     pub(crate) flash_sent_packets: usize,
     pub(crate) flash_total_packets: usize,
+    pub(crate) flash_bytes_done: usize,
+    pub(crate) flash_bytes_total: usize,
+    pub(crate) flash_started_at: Option<Instant>,
+    pub(crate) flash_transfer_started_at: Option<Instant>,
+    pub(crate) flash_elapsed_secs: f32,
+    pub(crate) flash_speed_bps: f64,
+    pub(crate) flash_eta_secs: Option<f32>,
     pub(crate) flash_status: String,
     pub(crate) flash_log: VecDeque<String>,
     pub(crate) flash_log_snapshot: Arc<Vec<String>>,
@@ -250,6 +258,8 @@ pub(crate) struct PulseUartApp {
     pub(crate) pending_danger: Option<PendingDangerAction>,
     pub(crate) pending_f1_option_sync: Option<String>,
     pub(crate) pending_reset_mode_sync: Option<u8>,
+    pub(crate) pending_ports_sync: Option<(Vec<PortInfo>, Option<String>)>,
+    pub(crate) last_port_poll: Instant,
     pub(crate) last_option_family: String,
     pub(crate) last_option_model: String,
     pub(crate) last_option_pid: Option<u16>,
@@ -262,11 +272,8 @@ pub(crate) struct PulseUartApp {
     pub(crate) app_icon: Arc<Image>,
     pub(crate) avatar_liuliu: Arc<Image>,
     pub(crate) avatar_koala: Arc<Image>,
-    pub(crate) card_liuliu_light: Arc<Image>,
-    pub(crate) card_liuliu_dark: Arc<Image>,
-    pub(crate) card_koala_light: Arc<Image>,
-    pub(crate) card_koala_dark: Arc<Image>,
     pub(crate) card_assets: Option<AuthorCardAssets>,
+    pub(crate) card_assets_requested_dark: Option<bool>,
     pub(crate) about_anim_start: Instant,
     pub(crate) about_intro_started: Option<Instant>,
     pub(crate) about_card_hovered: [bool; 2],
@@ -275,7 +282,14 @@ pub(crate) struct PulseUartApp {
     pub(crate) about_card_target: [f32; 2],
     pub(crate) about_card_anim_start: [Instant; 2],
     pub(crate) about_card_duration: [f32; 2],
+    pub(crate) about_card_write: [f32; 2],
+    pub(crate) about_card_write_from: [f32; 2],
+    pub(crate) about_card_write_target: [f32; 2],
     pub(crate) about_anim_loop_active: bool,
+
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) pending_focus_filter: bool,
+    pub(crate) last_bounds_saved: Instant,
 }
 
 impl PulseUartApp {
@@ -945,6 +959,34 @@ impl PulseUartApp {
         )
         .err();
 
+        subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
+            let now = Instant::now();
+            if now.saturating_duration_since(this.last_bounds_saved) < Duration::from_millis(400) {
+                return;
+            }
+            this.last_bounds_saved = now;
+            match window.window_bounds() {
+                WindowBounds::Maximized(_) => {
+                    this.settings.window_maximized = true;
+                }
+                WindowBounds::Windowed(bounds) => {
+                    this.settings.window_maximized = false;
+                    this.settings.window_x = Some(f32::from(bounds.origin.x));
+                    this.settings.window_y = Some(f32::from(bounds.origin.y));
+                    this.settings.window_w = Some(f32::from(bounds.size.width));
+                    this.settings.window_h = Some(f32::from(bounds.size.height));
+                }
+                WindowBounds::Fullscreen(_) => {}
+            }
+            let snapshot = this.settings.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    snapshot.save();
+                })
+                .detach();
+        }));
+        let focus_handle = cx.focus_handle();
+
         let mut app = Self {
             auto_scroll: settings.auto_scroll,
             save_raw: settings.save_raw,
@@ -1020,6 +1062,13 @@ impl PulseUartApp {
             flash_progress: 0.0,
             flash_sent_packets: 0,
             flash_total_packets: 0,
+            flash_bytes_done: 0,
+            flash_bytes_total: 0,
+            flash_started_at: None,
+            flash_transfer_started_at: None,
+            flash_elapsed_secs: 0.0,
+            flash_speed_bps: 0.0,
+            flash_eta_secs: None,
             flash_status: "等待选择固件与烧录通道。".into(),
             flash_log: VecDeque::new(),
             flash_log_snapshot: Arc::new(Vec::new()),
@@ -1028,6 +1077,8 @@ impl PulseUartApp {
             pending_danger: None,
             pending_f1_option_sync: None,
             pending_reset_mode_sync: None,
+            pending_ports_sync: None,
+            last_port_poll: Instant::now(),
             last_option_family: String::new(),
             last_option_model: String::new(),
             last_option_pid: None,
@@ -1048,23 +1099,8 @@ impl PulseUartApp {
                 ImageFormat::Jpeg,
                 AVATAR_KOALA_JPG.to_vec(),
             )),
-            card_liuliu_light: Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                LIULIU_CARD_LIGHT_SVG.to_vec(),
-            )),
-            card_liuliu_dark: Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                LIULIU_CARD_DARK_SVG.to_vec(),
-            )),
-            card_koala_light: Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                KOALA_CARD_LIGHT_SVG.to_vec(),
-            )),
-            card_koala_dark: Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                KOALA_CARD_DARK_SVG.to_vec(),
-            )),
             card_assets: None,
+            card_assets_requested_dark: None,
             about_anim_start: Instant::now(),
             about_intro_started: None,
             about_card_hovered: [false; 2],
@@ -1073,114 +1109,18 @@ impl PulseUartApp {
             about_card_target: [1.0, 1.0],
             about_card_anim_start: [Instant::now(); 2],
             about_card_duration: [ABOUT_CARD_EXPAND_SECS; 2],
+            about_card_write: [1.0, 1.0],
+            about_card_write_from: [1.0, 1.0],
+            about_card_write_target: [1.0, 1.0],
             about_anim_loop_active: false,
+            focus_handle,
+            pending_focus_filter: false,
+            last_bounds_saved: Instant::now(),
         };
 
-        // Pre-rasterize transparent SVG card overlays & soft aurora blobs at
-        // matched resolutions (GPUI internally multiplies scale_factor by
-        // SMOOTH_SVG_SCALE_FACTOR = 2.0):
-        //   overlay: 0.5 -> 720x192 (~2.2 MB total vs ~35 MB at 2.0)
-        //   blob:    0.25 -> 128x128 (~1.1 MB total vs ~19 MB at 1.0)
-        //   wave:    0.5 -> 1440x192 (~4.4 MB total vs ~18 MB at 1.0)
-        let svg_renderer = cx.svg_renderer();
-        cx.spawn(async move |this, cx| {
-            let rendered = cx
-                .background_executor()
-                .spawn(async move {
-                    let render_overlay = |raw: &[u8]| -> Option<Arc<RenderImage>> {
-                        let stripped = strip_svg_aurora_layer(raw)?;
-                        svg_renderer.render_single_frame(&stripped, 0.5).ok()
-                    };
-                    let build_blob = |color: &str,
-                                      stops: [(&str, &str); 4],
-                                      cx: f32,
-                                      cy: f32,
-                                      r: f32,
-                                      dx: f32,
-                                      dx_period: f32,
-                                      dy: f32,
-                                      dy_period: f32,
-                                      scale_delta: f32,
-                                      scale_period: f32|
-                     -> Option<AuroraBlob> {
-                        let bytes = make_aurora_blob_svg(color, stops);
-                        let image = svg_renderer.render_single_frame(&bytes, 0.25).ok()?;
-                        Some(AuroraBlob {
-                            image,
-                            cx,
-                            cy,
-                            r,
-                            dx,
-                            dx_period,
-                            dy,
-                            dy_period,
-                            scale_delta,
-                            scale_period,
-                        })
-                    };
-                    let overlays = [
-                        render_overlay(LIULIU_CARD_LIGHT_SVG)?,
-                        render_overlay(LIULIU_CARD_DARK_SVG)?,
-                        render_overlay(KOALA_CARD_LIGHT_SVG)?,
-                        render_overlay(KOALA_CARD_DARK_SVG)?,
-                    ];
-                    let ll_light_blobs = vec![
-                        build_blob("#86b0df", [("0", "0.70"), (".35", "0.50"), (".7", "0.18"), ("1", "0")], 130., 100., 175., 240., 5.2, -52., 4.0, 0.24, 6.2)?,
-                        build_blob("#e091ae", [("0", "0.58"), (".35", "0.42"), (".7", "0.15"), ("1", "0")], 420., 22., 180., -260., 5.8, 74., 4.6, 0.20, 6.8)?,
-                        build_blob("#7ad5d5", [("0", "0.62"), (".35", "0.45"), (".7", "0.16"), ("1", "0")], 630., 168., 180., -260., 5.5, -72., 4.8, 0.24, 6.0)?,
-                        build_blob("#e6a67f", [("0", "0.52"), (".35", "0.38"), (".7", "0.14"), ("1", "0")], 300., 200., 155., 230., 6.1, -92., 5.0, 0.20, 7.2)?,
-                        build_blob("#86b0df", [("0", "0.46"), (".35", "0.33"), (".7", "0.12"), ("1", "0")], 560., 56., 140., -210., 4.9, 60., 4.2, 0.28, 5.6)?,
-                    ];
-                    let ll_dark_blobs = vec![
-                        build_blob("#5d8ed6", [("0", "0.84"), (".35", "0.60"), (".7", "0.22"), ("1", "0")], 130., 100., 175., 240., 5.2, -52., 4.0, 0.24, 6.2)?,
-                        build_blob("#da6b9a", [("0", "0.72"), (".35", "0.52"), (".7", "0.18"), ("1", "0")], 420., 22., 180., -260., 5.8, 74., 4.6, 0.20, 6.8)?,
-                        build_blob("#45cad1", [("0", "0.78"), (".35", "0.56"), (".7", "0.20"), ("1", "0")], 630., 168., 180., -260., 5.5, -72., 4.8, 0.24, 6.0)?,
-                        build_blob("#d98766", [("0", "0.62"), (".35", "0.45"), (".7", "0.16"), ("1", "0")], 300., 200., 155., 230., 6.1, -92., 5.0, 0.20, 7.2)?,
-                        build_blob("#5d8ed6", [("0", "0.52"), (".35", "0.36"), (".7", "0.13"), ("1", "0")], 560., 56., 140., -210., 4.9, 60., 4.2, 0.28, 5.6)?,
-                    ];
-                    let nk_light_blobs = vec![
-                        build_blob("#4f8ef7", [("0", "0.66"), (".38", "0.46"), (".72", "0.16"), ("1", "0")], 140., 110., 185., 260., 5.2, -46., 4.2, 0.22, 6.0)?,
-                        build_blob("#8b5cf6", [("0", "0.54"), (".38", "0.38"), (".72", "0.14"), ("1", "0")], 580., 68., 195., -250., 5.8, 56., 4.7, 0.20, 6.6)?,
-                        build_blob("#2dd4bf", [("0", "0.52"), (".38", "0.36"), (".72", "0.13"), ("1", "0")], 380., 176., 170., 220., 6.1, -68., 5.0, 0.22, 6.2)?,
-                        build_blob("#38bdf8", [("0", "0.48"), (".38", "0.34"), (".72", "0.12"), ("1", "0")], 520., 20., 155., -220., 4.8, 62., 4.4, 0.24, 5.5)?,
-                    ];
-                    let nk_dark_blobs = vec![
-                        build_blob("#3b82f6", [("0", "0.78"), (".38", "0.54"), (".72", "0.19"), ("1", "0")], 140., 110., 185., 260., 5.2, -46., 4.2, 0.22, 6.0)?,
-                        build_blob("#7c3aed", [("0", "0.68"), (".38", "0.46"), (".72", "0.16"), ("1", "0")], 580., 68., 195., -250., 5.8, 56., 4.7, 0.20, 6.6)?,
-                        build_blob("#14b8a6", [("0", "0.60"), (".38", "0.42"), (".72", "0.15"), ("1", "0")], 380., 176., 170., 220., 6.1, -68., 5.0, 0.22, 6.2)?,
-                        build_blob("#38bdf8", [("0", "0.56"), (".38", "0.38"), (".72", "0.13"), ("1", "0")], 520., 20., 155., -220., 4.8, 62., 4.4, 0.24, 5.5)?,
-                    ];
-                    let render_wave = |color: &str, opacity: &str, sw: &str, by: f32, amp: f32, ph: f32| {
-                        let bytes = make_scrolling_wave_svg(color, opacity, sw, by, amp, ph);
-                        svg_renderer.render_single_frame(&bytes, 0.5).ok()
-                    };
-                    let nk_wave_light = [
-                        render_wave("#0067c0", "0.30", "2.2", 156., 14., 0.0)?,
-                        render_wave("#6366f1", "0.22", "1.6", 168., 10., 1.8)?,
-                    ];
-                    let nk_wave_dark = [
-                        render_wave("#60a5fa", "0.42", "2.2", 156., 14., 0.0)?,
-                        render_wave("#a78bfa", "0.30", "1.6", 168., 10., 1.8)?,
-                    ];
-                    Some(AuthorCardAssets {
-                        overlays,
-                        ll_light_blobs,
-                        ll_dark_blobs,
-                        nk_light_blobs,
-                        nk_dark_blobs,
-                        nk_wave_light,
-                        nk_wave_dark,
-                    })
-                })
-                .await;
-            if let Some(assets) = rendered {
-                let _ = this.update(cx, |this, cx| {
-                    this.card_assets = Some(assets);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        // Author card SVG textures are lazy-loaded only when entering Page::About
+        // (for the active theme only) and dropped when leaving Page::About to keep
+        // baseline startup memory and CPU minimal on the workbench pages.
 
         // About page card animations are spawned on-demand by ensure_about_anim_loop()
         // so idle pages and collapsed cards incur zero timer wakeups and zero redraws.
@@ -1209,8 +1149,9 @@ impl PulseUartApp {
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
+            let mut next_delay = Duration::from_millis(200);
             loop {
-                Timer::after(Duration::from_millis(80)).await;
+                Timer::after(next_delay).await;
                 let events: Vec<_> = receiver.try_iter().collect();
                 let flash_events: Vec<_> = flash_receiver.try_iter().collect();
                 let had_events = !events.is_empty();
@@ -1226,17 +1167,80 @@ impl PulseUartApp {
                         this.update_rates();
                         this.maybe_timed_send(cx);
                     }
-                    if had_events
-                        || had_flash_events
-                        || this.active.is_some()
-                        || this.opening
-                        || this.flash_running
-                    {
+                    let busy = this.active.is_some() || this.opening || this.flash_running;
+                    let should_poll_ports = !busy
+                        && this.last_port_poll.elapsed() >= Duration::from_millis(1500);
+                    if should_poll_ports {
+                        this.last_port_poll = Instant::now();
+                        let current_ports = this.ports.clone();
+                        let bg_this = cx.entity().downgrade();
+                        cx.spawn(async move |_, cx| {
+                            let scanned = cx
+                                .background_executor()
+                                .spawn(async move { backend::list_ports() })
+                                .await;
+                            let changed = scanned.len() != current_ports.len()
+                                || scanned.iter().zip(current_ports.iter()).any(|(a, b)| {
+                                    a.name != b.name || a.vid_pid != b.vid_pid
+                                });
+                            if !changed {
+                                return;
+                            }
+                            let added: Vec<&PortInfo> = scanned
+                                .iter()
+                                .filter(|p| !current_ports.iter().any(|c| c.name == p.name))
+                                .collect();
+                            let removed: Vec<&PortInfo> = current_ports
+                                .iter()
+                                .filter(|c| !scanned.iter().any(|p| p.name == c.name))
+                                .collect();
+                            let notice = if !added.is_empty() {
+                                let p = added[0];
+                                let detail = p
+                                    .chip_hint
+                                    .as_deref()
+                                    .or(p.product.as_deref())
+                                    .unwrap_or(&p.kind);
+                                let vp = p
+                                    .vid_pid
+                                    .as_deref()
+                                    .map(|v| format!(" · {v}"))
+                                    .unwrap_or_default();
+                                if added.len() == 1 {
+                                    Some(format!("新接入 {}（{}{}）", p.name, detail, vp))
+                                } else {
+                                    Some(format!("新接入 {} 个串口设备（{} 等）", added.len(), p.name))
+                                }
+                            } else if !removed.is_empty() {
+                                if removed.len() == 1 {
+                                    Some(format!("已拔出 {}", removed[0].name))
+                                } else {
+                                    Some(format!("已拔出 {} 个串口设备", removed.len()))
+                                }
+                            } else {
+                                None
+                            };
+                            let _ = bg_this.update(cx, |app, cx| {
+                                if app.active.is_none() && !app.opening && !app.flash_running {
+                                    app.pending_ports_sync = Some((scanned, notice));
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    if had_events || had_flash_events || busy {
                         cx.notify();
                     }
+                    if busy {
+                        Duration::from_millis(80)
+                    } else {
+                        Duration::from_millis(200)
+                    }
                 });
-                if keep_running.is_err() {
-                    break;
+                match keep_running {
+                    Ok(delay) => next_delay = delay,
+                    Err(_) => break,
                 }
             }
         })
@@ -1369,6 +1373,8 @@ impl PulseUartApp {
         let dist = (target - cur).abs().max(0.35);
         self.about_card_from[idx] = cur;
         self.about_card_target[idx] = target;
+        self.about_card_write_from[idx] = self.about_card_write[idx];
+        self.about_card_write_target[idx] = target;
         self.about_card_anim_start[idx] = now;
         self.about_card_duration[idx] = base_secs * dist;
     }
@@ -1388,6 +1394,9 @@ impl PulseUartApp {
                             this.about_card_expand[i] = 0.0;
                             this.about_card_from[i] = 0.0;
                             this.about_card_target[i] = 0.0;
+                            this.about_card_write[i] = 0.0;
+                            this.about_card_write_from[i] = 0.0;
+                            this.about_card_write_target[i] = 0.0;
                         }
                         this.about_anim_loop_active = false;
                         return None;
@@ -1409,10 +1418,10 @@ impl PulseUartApp {
 
                         let cur = this.about_card_expand[i];
                         let target = this.about_card_target[i];
+                        let elapsed = now
+                            .saturating_duration_since(this.about_card_anim_start[i])
+                            .as_secs_f32();
                         if (target - cur).abs() > 0.0005 {
-                            let elapsed = now
-                                .saturating_duration_since(this.about_card_anim_start[i])
-                                .as_secs_f32();
                             let dur = this.about_card_duration[i].max(0.05);
                             let u = (elapsed / dur).clamp(0.0, 1.0);
                             let next =
@@ -1423,7 +1432,32 @@ impl PulseUartApp {
                                 } else {
                                     next
                                 };
-                            transitioning = (target - this.about_card_expand[i]).abs() > 0.0005;
+                            if (target - this.about_card_expand[i]).abs() > 0.0005 {
+                                transitioning = true;
+                            }
+                        }
+                        // Independent, unhurried handwriting reveal timeline
+                        let w_cur = this.about_card_write[i];
+                        let w_target = this.about_card_write_target[i];
+                        if (w_target - w_cur).abs() > 0.0005 {
+                            let w_from = this.about_card_write_from[i];
+                            let (w_delay, w_dur) = if w_target > w_from {
+                                (ABOUT_CARD_WRITE_DELAY_SECS, ABOUT_CARD_WRITE_EXPAND_SECS)
+                            } else {
+                                (0.0, ABOUT_CARD_WRITE_COLLAPSE_SECS)
+                            };
+                            let u_w = ((elapsed - w_delay) / w_dur.max(0.05)).clamp(0.0, 1.0);
+                            let eased_w = ease_in_out_cubic(u_w);
+                            let w_next = w_from + (w_target - w_from) * eased_w;
+                            this.about_card_write[i] =
+                                if (w_target - w_next).abs() <= 0.0008 || u_w >= 1.0 {
+                                    w_target
+                                } else {
+                                    w_next
+                                };
+                            if (w_target - this.about_card_write[i]).abs() > 0.0005 {
+                                transitioning = true;
+                            }
                         }
                         if this.about_card_expand[i] > 0.002 {
                             any_expanded = true;
@@ -1456,6 +1490,121 @@ impl PulseUartApp {
         .detach();
     }
 
+    pub(crate) fn ensure_about_card_assets(&mut self, dark: bool, cx: &mut Context<Self>) {
+        if self.card_assets.as_ref().is_some_and(|a| a.dark == dark)
+            || self.card_assets_requested_dark == Some(dark)
+        {
+            return;
+        }
+        self.card_assets_requested_dark = Some(dark);
+        let svg_renderer = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    let render_overlay = |raw: &[u8]| -> Option<Arc<RenderImage>> {
+                        let stripped = strip_svg_aurora_layer(raw)?;
+                        svg_renderer.render_single_frame(&stripped, 0.5).ok()
+                    };
+                    let build_blob = |color: &str,
+                                      stops: [(&str, &str); 4],
+                                      cx: f32,
+                                      cy: f32,
+                                      r: f32,
+                                      dx: f32,
+                                      dx_period: f32,
+                                      dy: f32,
+                                      dy_period: f32,
+                                      scale_delta: f32,
+                                      scale_period: f32|
+                     -> Option<AuroraBlob> {
+                        let bytes = make_aurora_blob_svg(color, stops);
+                        let image = svg_renderer.render_single_frame(&bytes, 0.25).ok()?;
+                        Some(AuroraBlob {
+                            image,
+                            cx,
+                            cy,
+                            r,
+                            dx,
+                            dx_period,
+                            dy,
+                            dy_period,
+                            scale_delta,
+                            scale_period,
+                        })
+                    };
+                    let render_wave = |color: &str, opacity: &str, sw: &str, by: f32, amp: f32, ph: f32| {
+                        let bytes = make_scrolling_wave_svg(color, opacity, sw, by, amp, ph);
+                        svg_renderer.render_single_frame(&bytes, 0.5).ok()
+                    };
+                    let (ll_overlay, nk_overlay, ll_blobs, nk_blobs, nk_waves) = if dark {
+                        (
+                            render_overlay(LIULIU_CARD_DARK_SVG)?,
+                            render_overlay(KOALA_CARD_DARK_SVG)?,
+                            vec![
+                                build_blob("#5d8ed6", [("0", "0.84"), (".35", "0.60"), (".7", "0.22"), ("1", "0")], 130., 100., 175., 240., 5.2, -52., 4.0, 0.24, 6.2)?,
+                                build_blob("#da6b9a", [("0", "0.72"), (".35", "0.52"), (".7", "0.18"), ("1", "0")], 420., 22., 180., -260., 5.8, 74., 4.6, 0.20, 6.8)?,
+                                build_blob("#45cad1", [("0", "0.78"), (".35", "0.56"), (".7", "0.20"), ("1", "0")], 630., 168., 180., -260., 5.5, -72., 4.8, 0.24, 6.0)?,
+                                build_blob("#d98766", [("0", "0.62"), (".35", "0.45"), (".7", "0.16"), ("1", "0")], 300., 200., 155., 230., 6.1, -92., 5.0, 0.20, 7.2)?,
+                                build_blob("#5d8ed6", [("0", "0.52"), (".35", "0.36"), (".7", "0.13"), ("1", "0")], 560., 56., 140., -210., 4.9, 60., 4.2, 0.28, 5.6)?,
+                            ],
+                            vec![
+                                build_blob("#3b82f6", [("0", "0.78"), (".38", "0.54"), (".72", "0.19"), ("1", "0")], 140., 110., 185., 260., 5.2, -46., 4.2, 0.22, 6.0)?,
+                                build_blob("#7c3aed", [("0", "0.68"), (".38", "0.46"), (".72", "0.16"), ("1", "0")], 580., 68., 195., -250., 5.8, 56., 4.7, 0.20, 6.6)?,
+                                build_blob("#14b8a6", [("0", "0.60"), (".38", "0.42"), (".72", "0.15"), ("1", "0")], 380., 176., 170., 220., 6.1, -68., 5.0, 0.22, 6.2)?,
+                                build_blob("#38bdf8", [("0", "0.56"), (".38", "0.38"), (".72", "0.13"), ("1", "0")], 520., 20., 155., -220., 4.8, 62., 4.4, 0.24, 5.5)?,
+                            ],
+                            [
+                                render_wave("#60a5fa", "0.42", "2.2", 156., 14., 0.0)?,
+                                render_wave("#a78bfa", "0.30", "1.6", 168., 10., 1.8)?,
+                            ],
+                        )
+                    } else {
+                        (
+                            render_overlay(LIULIU_CARD_LIGHT_SVG)?,
+                            render_overlay(KOALA_CARD_LIGHT_SVG)?,
+                            vec![
+                                build_blob("#86b0df", [("0", "0.70"), (".35", "0.50"), (".7", "0.18"), ("1", "0")], 130., 100., 175., 240., 5.2, -52., 4.0, 0.24, 6.2)?,
+                                build_blob("#e091ae", [("0", "0.58"), (".35", "0.42"), (".7", "0.15"), ("1", "0")], 420., 22., 180., -260., 5.8, 74., 4.6, 0.20, 6.8)?,
+                                build_blob("#7ad5d5", [("0", "0.62"), (".35", "0.45"), (".7", "0.16"), ("1", "0")], 630., 168., 180., -260., 5.5, -72., 4.8, 0.24, 6.0)?,
+                                build_blob("#e6a67f", [("0", "0.52"), (".35", "0.38"), (".7", "0.14"), ("1", "0")], 300., 200., 155., 230., 6.1, -92., 5.0, 0.20, 7.2)?,
+                                build_blob("#86b0df", [("0", "0.46"), (".35", "0.33"), (".7", "0.12"), ("1", "0")], 560., 56., 140., -210., 4.9, 60., 4.2, 0.28, 5.6)?,
+                            ],
+                            vec![
+                                build_blob("#4f8ef7", [("0", "0.66"), (".38", "0.46"), (".72", "0.16"), ("1", "0")], 140., 110., 185., 260., 5.2, -46., 4.2, 0.22, 6.0)?,
+                                build_blob("#8b5cf6", [("0", "0.54"), (".38", "0.38"), (".72", "0.14"), ("1", "0")], 580., 68., 195., -250., 5.8, 56., 4.7, 0.20, 6.6)?,
+                                build_blob("#2dd4bf", [("0", "0.52"), (".38", "0.36"), (".72", "0.13"), ("1", "0")], 380., 176., 170., 220., 6.1, -68., 5.0, 0.22, 6.2)?,
+                                build_blob("#38bdf8", [("0", "0.48"), (".38", "0.34"), (".72", "0.12"), ("1", "0")], 520., 20., 155., -220., 4.8, 62., 4.4, 0.24, 5.5)?,
+                            ],
+                            [
+                                render_wave("#0067c0", "0.30", "2.2", 156., 14., 0.0)?,
+                                render_wave("#6366f1", "0.22", "1.6", 168., 10., 1.8)?,
+                            ],
+                        )
+                    };
+                    Some(AuthorCardAssets {
+                        dark,
+                        ll_overlay,
+                        nk_overlay,
+                        ll_blobs,
+                        nk_blobs,
+                        nk_waves,
+                    })
+                })
+                .await;
+            if let Some(assets) = rendered {
+                let _ = this.update(cx, |this, cx| {
+                    if this.page == Page::About && this.settings.dark_theme == dark {
+                        this.card_assets = Some(assets);
+                        this.ensure_about_anim_loop(cx);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
@@ -1468,7 +1617,11 @@ impl PulseUartApp {
                     self.about_card_expand = [1.0, 1.0];
                     self.about_card_from = [1.0, 1.0];
                     self.about_card_target = [1.0, 1.0];
+                    self.about_card_write = [1.0, 1.0];
+                    self.about_card_write_from = [1.0, 1.0];
+                    self.about_card_write_target = [1.0, 1.0];
                 }
+                self.ensure_about_card_assets(self.settings.dark_theme, cx);
                 self.ensure_about_anim_loop(cx);
             } else {
                 self.about_card_hovered = [false; 2];
@@ -1476,7 +1629,13 @@ impl PulseUartApp {
                     self.about_card_expand[i] = 0.0;
                     self.about_card_from[i] = 0.0;
                     self.about_card_target[i] = 0.0;
+                    self.about_card_write[i] = 0.0;
+                    self.about_card_write_from[i] = 0.0;
+                    self.about_card_write_target[i] = 0.0;
                 }
+                // Release cached SVG/aurora textures when leaving About page.
+                self.card_assets = None;
+                self.card_assets_requested_dark = None;
             }
             cx.notify();
         }
@@ -1504,14 +1663,37 @@ impl PulseUartApp {
                     percent,
                     sent_packets,
                     total_packets,
+                    bytes_done,
+                    bytes_total,
                 } => {
+                    let now = Instant::now();
+                    if bytes_done > 0 && self.flash_transfer_started_at.is_none() {
+                        self.flash_transfer_started_at = Some(now);
+                    }
                     self.flash_progress = percent;
                     self.flash_sent_packets = sent_packets;
                     self.flash_total_packets = total_packets;
+                    self.flash_bytes_done = bytes_done;
+                    self.flash_bytes_total = bytes_total;
+                    if let Some(t0) = self.flash_started_at {
+                        self.flash_elapsed_secs = now.saturating_duration_since(t0).as_secs_f32();
+                    }
+                    if let Some(start) = self.flash_transfer_started_at {
+                        let elapsed = now.saturating_duration_since(start).as_secs_f64();
+                        if elapsed >= 0.05 && bytes_done > 0 {
+                            let speed = bytes_done as f64 / elapsed;
+                            self.flash_speed_bps = speed;
+                            self.flash_eta_secs = if bytes_total > bytes_done && speed > 1.0 {
+                                Some(((bytes_total - bytes_done) as f64 / speed) as f32)
+                            } else {
+                                None
+                            };
+                        }
+                    }
                     self.flash_status = if percent >= 100.0 {
                         "数据发送完成，等待 BootLoader 确认…".into()
                     } else {
-                        format!("正在写入固件：{}/{} 包", sent_packets, total_packets)
+                        format!("正在传输：{}/{}", sent_packets, total_packets)
                     };
                 }
                 FlashEvent::OptionBytesRead {
@@ -1534,8 +1716,12 @@ impl PulseUartApp {
                     self.last_option_bytes = bytes;
                 }
                 FlashEvent::Finished { success, message } => {
+                    if let Some(t0) = self.flash_started_at {
+                        self.flash_elapsed_secs = t0.elapsed().as_secs_f32();
+                    }
                     self.flash_running = false;
                     self.flash_cancel = None;
+                    self.flash_eta_secs = None;
                     self.flash_status = message.clone();
                     if success {
                         self.flash_progress = 100.0;
@@ -1762,6 +1948,13 @@ impl PulseUartApp {
         self.flash_progress = 0.0;
         self.flash_sent_packets = 0;
         self.flash_total_packets = 0;
+        self.flash_bytes_done = 0;
+        self.flash_bytes_total = 0;
+        self.flash_started_at = Some(Instant::now());
+        self.flash_transfer_started_at = None;
+        self.flash_elapsed_secs = 0.0;
+        self.flash_speed_bps = 0.0;
+        self.flash_eta_secs = None;
         self.flash_status = status.as_ref().to_string();
         self.flash_log.clear();
         self.flash_log_snapshot = Arc::new(Vec::new());
@@ -1801,6 +1994,13 @@ impl PulseUartApp {
         self.flash_progress = 0.0;
         self.flash_sent_packets = 0;
         self.flash_total_packets = 0;
+        self.flash_bytes_done = 0;
+        self.flash_bytes_total = 0;
+        self.flash_started_at = Some(Instant::now());
+        self.flash_transfer_started_at = None;
+        self.flash_elapsed_secs = 0.0;
+        self.flash_speed_bps = 0.0;
+        self.flash_eta_secs = None;
         self.flash_status = status.as_ref().to_string();
         self.flash_log.clear();
         self.flash_log_snapshot = Arc::new(Vec::new());
@@ -2231,8 +2431,14 @@ impl PulseUartApp {
         self.status = "串口已关闭，日志已保存。".into();
     }
 
-    pub(crate) fn refresh_ports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ports = backend::list_ports();
+    pub(crate) fn apply_ports_update(
+        &mut self,
+        ports: Vec<PortInfo>,
+        status_override: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ports = ports;
         let mut labels: Vec<String> = self.ports.iter().map(|port| port.label.clone()).collect();
         if labels.is_empty() {
             labels.push("未发现串口（点击刷新）".into());
@@ -2266,10 +2472,11 @@ impl PulseUartApp {
         });
         if let Some(port) = self.ports.get(selected) {
             self.settings.port_name = port.name.clone();
-            self.status = format!("已刷新串口：{}", port.label);
+            self.status = status_override.unwrap_or_else(|| format!("已刷新串口：{}", port.label));
         } else {
             self.settings.port_name.clear();
-            self.status = "未发现串口。蓝牙 SPP 请先配对，USB-TTL 请确认驱动已安装。".into();
+            self.status = status_override
+                .unwrap_or_else(|| "未发现串口。蓝牙 SPP 请先配对，USB-TTL 请确认驱动已安装。".into());
         }
         if let Some(port) = self.ports.get(wired_selected) {
             self.settings.wired_port_name = port.name.clone();
@@ -2282,6 +2489,12 @@ impl PulseUartApp {
             self.settings.wireless_port_name.clear();
         }
         self.settings.save();
+    }
+
+    pub(crate) fn refresh_ports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_port_poll = Instant::now();
+        let ports = backend::list_ports();
+        self.apply_ports_update(ports, None, window, cx);
         cx.notify();
     }
 
@@ -2304,6 +2517,7 @@ impl PulseUartApp {
                 Ok(()) => {
                     self.error = None;
                     if !timed {
+                        self.record_send_history(&input);
                         self.status = "已加入发送队列。".into();
                     }
                 }
@@ -2380,6 +2594,55 @@ impl PulseUartApp {
         cx.notify();
     }
 
+    pub(crate) fn record_send_history(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.len() > 200 {
+            return;
+        }
+        self.settings.send_history.retain(|item| item != text);
+        self.settings.send_history.insert(0, text.to_string());
+        self.settings.send_history.truncate(12);
+        let snapshot = self.settings.clone();
+        std::thread::spawn(move || {
+            snapshot.save();
+        });
+    }
+
+    pub(crate) fn handle_dropped_firmware(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        if self.flash_running {
+            self.fail_flash_start("烧录进行中，请先停止当前任务再更换固件。", cx);
+            return;
+        }
+        let Some(path) = paths.first() else {
+            return;
+        };
+        let require_bin =
+            self.page == Page::WirelessFlash || self.settings.wired_protocol == 0;
+        let path_str = path.to_string_lossy().to_string();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "firmware".into());
+        match validate_firmware_path(&path_str, &name, require_bin) {
+            Ok((valid_path, valid_name)) => {
+                self.settings.firmware_path = valid_path.clone();
+                self.settings.firmware_name = valid_name.clone();
+                self.settings.save();
+                self.flash_status = format!("已拖入固件：{}", valid_name);
+                self.error = None;
+                self.push_flash_log(format!("已拖入固件：{}", valid_path));
+            }
+            Err(err) => {
+                self.fail_flash_start(err, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next_dark = !cx.theme().mode.is_dark();
         self.settings.dark_theme = next_dark;
@@ -2393,6 +2656,9 @@ impl PulseUartApp {
             cx,
         );
         apply_brand_theme(cx);
+        if self.page == Page::About {
+            self.ensure_about_card_assets(next_dark, cx);
+        }
         window.refresh();
         cx.notify();
         let snapshot = self.settings.clone();
@@ -2417,8 +2683,44 @@ impl Render for PulseUartApp {
                 state.set_selected_index(Some(IndexPath::new(mode as usize)), window, cx);
             });
         }
+        if let Some((ports, notice)) = self.pending_ports_sync.take() {
+            self.apply_ports_update(ports, notice, window, cx);
+        }
+        if self.pending_focus_filter {
+            self.pending_focus_filter = false;
+            self.filter_input.update(cx, |state, cx| {
+                state.focus(window, cx);
+            });
+        }
         let mut root = v_flex()
             .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let mods = event.keystroke.modifiers;
+                if mods.control && !mods.alt {
+                    match event.keystroke.key.as_str() {
+                        "enter" => {
+                            if this.page == Page::Debug && this.active.is_some() {
+                                this.send_current(false, cx);
+                                cx.notify();
+                            }
+                        }
+                        "k" | "K" => {
+                            if this.page == Page::Debug {
+                                this.clear_display(cx);
+                            }
+                        }
+                        "f" | "F" => {
+                            if this.page != Page::Debug {
+                                this.set_page(Page::Debug, cx);
+                            }
+                            this.pending_focus_filter = true;
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                }
+            }))
             .bg(cx.theme().muted)
             .text_color(cx.theme().foreground)
             .child(self.render_title_bar(cx));
@@ -2460,8 +2762,30 @@ fn main() {
             if let Some(titlebar) = window_options.titlebar.as_mut() {
                 titlebar.title = Some("PulseUART".into());
             }
-            window_options.window_bounds =
-                Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx));
+            let saved = AppSettings::load();
+            let default_size = size(px(1280.), px(820.));
+            let initial_bounds = match (saved.window_x, saved.window_y, saved.window_w, saved.window_h)
+            {
+                (Some(x), Some(y), Some(w), Some(h))
+                    if w >= 1000.0 && h >= 640.0 && w <= 7680.0 && h <= 4320.0 =>
+                {
+                    let b = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+                    if saved.window_maximized {
+                        WindowBounds::Maximized(b)
+                    } else {
+                        WindowBounds::Windowed(b)
+                    }
+                }
+                _ => {
+                    let centered = WindowBounds::centered(None, default_size, cx);
+                    if saved.window_maximized {
+                        WindowBounds::Maximized(centered.get_bounds())
+                    } else {
+                        centered
+                    }
+                }
+            };
+            window_options.window_bounds = Some(initial_bounds);
             window_options.window_min_size = Some(size(px(1040.), px(680.)));
             gpui_kit::open_window(window_options, cx, |window, cx| {
                 cx.new(|cx| PulseUartApp::new(window, cx))

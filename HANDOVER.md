@@ -4,7 +4,7 @@
 
 ## 1. 项目目标与最终形态
 
-PulseUART（原名 SerialLog Studio）是一个 Windows 桌面串口日志、调试与 STM32 烧录工具，面向 USB-TTL、UART、USB CDC、ST-Link VCP、经典蓝牙 SPP、WHEELTEC 无线模块和 STM32 系统 BootLoader。
+PulseUART 是一个 Windows 桌面串口日志、调试与 STM32 烧录工具，面向 USB-TTL、UART、USB CDC、ST-Link VCP、经典蓝牙 SPP、WHEELTEC 无线模块和 STM32 系统 BootLoader。
 
 最终当前版本是 Rust + GPUI Kit 的四个页面：
 
@@ -27,7 +27,7 @@ dist\PulseUART.exe
 - Release 大小：`15,550,464` 字节
 - SHA-256：`8FA6FE2D1799A99F3834C9CF4194420307298D63369D7675C6C2E31B88F8783E`
 - 单元测试：24 项全部通过（含配置自动迁移、`ProgramLogs.txt` 按需懒创建、作者名片 SVG 预处理及非线性缓动曲线校验）
-- 配置路径：`%LOCALAPPDATA%\PulseUART\settings-v2.json`（兼容自动回退读取旧版 `SerialLogStudio\settings-v2.json`）
+- 配置路径：`%LOCALAPPDATA%\PulseUART\settings-v2.json`
 
 如果后续修改代码并重新构建，应以新的 `dist\SHA256SUMS.txt` 为准。
 

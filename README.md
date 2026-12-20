@@ -11,6 +11,7 @@
   <img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81-STM32%20F1%20%C2%B7%20F2%20%C2%B7%20F4-2ea44f" alt="支持 STM32 F1 / F2 / F4">
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%2F%2011%20(x64)-0078D4" alt="平台 Windows 10 / 11 (x64)">
   <img src="https://img.shields.io/badge/%E6%9E%84%E5%BB%BA-Rust%20%C2%B7%20GPUI%20Kit-B7410E?logo=rust&logoColor=white" alt="构建 Rust · GPUI Kit">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-A42E2B?logo=gnu&logoColor=white" alt="许可证 GPL-3.0"></a>
 </p>
 
 <p>
@@ -28,7 +29,7 @@
   <img src="docs/images/preview-debug-light.png" alt="PulseUART 串口调试主界面" width="100%">
 </picture>
 
-PulseUART（原名 SerialLog Studio）使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日志采集、实时筛选、命令发送、STM32 系统 BootLoader（FlyMcu V0.2188 兼容）有线烧录与蓝牙/Wi-Fi 无线烧录整合进单个无控制台黑框的便携 EXE 中。
+PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日志采集、实时筛选、命令发送、STM32 系统 BootLoader（FlyMcu V0.2188 兼容）有线烧录与蓝牙/Wi-Fi 无线烧录整合进单个无控制台黑框的便携 EXE 中。
 
 ---
 
@@ -51,7 +52,7 @@ PulseUART（原名 SerialLog Studio）使用 **Rust + GPUI Kit（DirectX 11）**
 | **日志与筛选** | 毫秒级时间戳、UTF-8 / GB18030(GBK)、ANSI 去色与控制符转义、空闲断行、16 字节 HEX、同步保存 `.bin`；支持包含 / 排除 / 正则实时筛选，磁盘日志始终完整 |
 | **有线烧录** | 默认兼容 **FlyMcu V0.2188**（STM32F1 / F2 / F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、INI 导入、读 FLASH；保留 **WHEELTEC IAP** 模式 |
 | **无线烧录** | 复用 Windows 已配对的蓝牙 SPP 传出 COM 口（避免双连接冲突），或通过 Wi-Fi TCP 直连；异步线程隔离，EOF 快速失败，显示耗时、重试与丢包率 |
-| **轻量体验** | 单文件约 15 MB、空闲内存约 76 MB、无控制台黑框；高危烧录操作二次确认；支持从旧版 `SerialLogStudio\settings-v2.json` 自动迁移配置 |
+| **轻量体验** | 单文件约 15 MB、空闲内存约 20–22 MB（私有工作集）、无控制台黑框；高危烧录操作二次确认 |
 
 ---
 
@@ -128,7 +129,7 @@ PulseUART（原名 SerialLog Studio）使用 **Rust + GPUI Kit（DirectX 11）**
 ```
 
 - 默认导出至 `<程序目录>\log`（点击 **打开串口** 时创建），文件命名 `COM<n>_<YYYYMMDD>_<HHMMSS>_<ms>.log`。
-- 配置文件：`%LOCALAPPDATA%\PulseUART\settings-v2.json`（兼容自动读取旧版 `SerialLogStudio\settings-v2.json` 并迁移）。
+- 配置文件：`%LOCALAPPDATA%\PulseUART\settings-v2.json`。
 - 支持 CH340/CH343/CP2102/FT232/PL2303、STM32 USB CDC、ST-Link VCP、ESP32/ESP8266 串口及已配对经典蓝牙 SPP 虚拟串口。
 
 </details>
@@ -191,5 +192,7 @@ PulseUART/
 
 - **[LiuLiu-QAQ](https://github.com/LiuLiu-QAQ)**（主作者）：项目起草 · 架构设计 · 协议集成
 - **[NoxiousKoala1](https://github.com/NoxiousKoala1)**（协作者）：界面优化 · 图标设计 · 协作维护
-- 界面视觉参考 **[Argus](https://github.com/Ray-lea/Argus)**；基于 **Rust**、[GPUI Kit](https://gpui-kit.com/)、[serialport-rs](https://github.com/serialport/serialport-rs) 等开源项目构建。
+- 界面视觉灵感参考 **[Argus](https://github.com/Ray-lea/Argus)**（未复用其源码或素材）；基于 **Rust**、[GPUI Kit](https://gpui-kit.com/)、[serialport-rs](https://github.com/serialport/serialport-rs) 等开源项目构建，完整依赖许可详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+- **开源协议**：本项目源代码采用 [GNU GPL-3.0](LICENSE) 协议开源。作者头像图片保留各自原作者权利，不纳入代码 GPL-3.0 授权范围。
+- **免责声明**：PulseUART 为独立开源互操作工具，与 STMicroelectronics、FlyMcu 及 WHEELTEC 无官方关联；相关名称与商标归各自权利人所有。
 - **安全说明**：当前发布物为未签名原生自编译 EXE（无加壳/混淆，manifest 为 `asInvoker`，默认离线运行）；可配合 `SHA256SUMS.txt` 校验或自行审计编译。

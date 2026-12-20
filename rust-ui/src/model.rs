@@ -168,6 +168,18 @@ pub struct AppSettings {
     pub isp_reload_before_flash: bool,
     pub isp_f1_option_hex: String,
     pub isp_f4_option_hex: String,
+    #[serde(default)]
+    pub window_x: Option<f32>,
+    #[serde(default)]
+    pub window_y: Option<f32>,
+    #[serde(default)]
+    pub window_w: Option<f32>,
+    #[serde(default)]
+    pub window_h: Option<f32>,
+    #[serde(default)]
+    pub window_maximized: bool,
+    #[serde(default)]
+    pub send_history: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -213,6 +225,12 @@ impl Default for AppSettings {
             isp_reload_before_flash: true,
             isp_f1_option_hex: "A5FFFFFFFFFFFFFF".into(),
             isp_f4_option_hex: "AAFFFFFFFFFF".into(),
+            window_x: None,
+            window_y: None,
+            window_w: None,
+            window_h: None,
+            window_maximized: false,
+            send_history: Vec::new(),
         }
     }
 }

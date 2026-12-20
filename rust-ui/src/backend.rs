@@ -20,30 +20,327 @@ pub struct DisplayEntry {
     pub message: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortInfo {
     pub name: String,
     pub label: String,
+    pub kind: String,
+    pub vid_pid: Option<String>,
+    pub chip_hint: Option<String>,
+    pub manufacturer: Option<String>,
+    pub product: Option<String>,
+    pub serial_number: Option<String>,
+    pub parent_chain: Vec<String>,
+}
+
+pub fn known_usb_chip(vid: u16, pid: u16) -> Option<&'static str> {
+    match (vid, pid) {
+        (0x1A86, 0x7523) => Some("CH340"),
+        (0x1A86, 0x55D4) => Some("CH9102"),
+        (0x1A86, 0x55D3) => Some("CH343"),
+        (0x1A86, 0x5523) => Some("CH341"),
+        (0x1A86, 0x55D8) => Some("CH9101"),
+        (0x1A86, _) => Some("WCH 串口"),
+        (0x10C4, 0xEA60) => Some("CP2102 / CP210x"),
+        (0x10C4, 0xEA70) => Some("CP2105 双串口"),
+        (0x10C4, _) => Some("Silicon Labs CP210x"),
+        (0x0403, 0x6001) => Some("FT232R"),
+        (0x0403, 0x6010) => Some("FT2232"),
+        (0x0403, 0x6011) => Some("FT4232"),
+        (0x0403, 0x6014) => Some("FT232H"),
+        (0x0403, 0x6015) => Some("FT231X"),
+        (0x0403, _) => Some("FTDI 串口"),
+        (0x067B, 0x2303) | (0x067B, 0x23A3) => Some("PL2303"),
+        (0x067B, _) => Some("Prolific 串口"),
+        (0x0483, 0x374B | 0x374E | 0x374F | 0x3752 | 0x3753 | 0x3754) => Some("ST-Link VCP"),
+        (0x0483, 0x5740) => Some("STM32 USB CDC"),
+        (0x0483, _) => Some("STMicroelectronics"),
+        (0x303A, 0x1001) => Some("ESP32 USB JTAG/Serial"),
+        (0x303A, _) => Some("Espressif USB CDC"),
+        (0x2341, _) | (0x2A03, _) => Some("Arduino USB CDC"),
+        (0x2E8A, _) => Some("RP2040 / Pico CDC"),
+        _ => None,
+    }
+}
+
+fn extract_com_name(friendly_name: &str) -> Option<String> {
+    let start = friendly_name.rfind("(COM")? + 1;
+    let rest = &friendly_name[start..];
+    let end = rest.find(')')?;
+    let candidate = &rest[..end];
+    if candidate.len() > 3 && candidate[3..].bytes().all(|b| b.is_ascii_digit()) {
+        Some(candidate.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_topology {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::ptr;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct SpDevInfoData {
+        cb_size: u32,
+        class_guid: Guid,
+        dev_inst: u32,
+        reserved: usize,
+    }
+
+    const GUID_DEVCLASS_PORTS: Guid = Guid {
+        data1: 0x4D36_E978,
+        data2: 0xE325,
+        data3: 0x11CE,
+        data4: [0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18],
+    };
+    const DIGCF_PRESENT: u32 = 0x0000_0002;
+    const SPDRP_DEVICEDESC: u32 = 0x0000_0000;
+    const SPDRP_FRIENDLYNAME: u32 = 0x0000_000C;
+    const CM_DRP_DEVICEDESC: u32 = 0x0000_0001;
+    const CM_DRP_FRIENDLYNAME: u32 = 0x0000_000D;
+    const CR_SUCCESS: u32 = 0;
+
+    #[link(name = "setupapi")]
+    unsafe extern "system" {
+        fn SetupDiGetClassDevsW(
+            class_guid: *const Guid,
+            enumerator: *const u16,
+            hwnd_parent: *mut c_void,
+            flags: u32,
+        ) -> *mut c_void;
+        fn SetupDiEnumDeviceInfo(
+            dev_info_set: *mut c_void,
+            member_index: u32,
+            dev_info_data: *mut SpDevInfoData,
+        ) -> i32;
+        fn SetupDiGetDeviceRegistryPropertyW(
+            dev_info_set: *mut c_void,
+            dev_info_data: *const SpDevInfoData,
+            property: u32,
+            reg_data_type: *mut u32,
+            buffer: *mut u8,
+            buffer_size: u32,
+            required_size: *mut u32,
+        ) -> i32;
+        fn SetupDiDestroyDeviceInfoList(dev_info_set: *mut c_void) -> i32;
+    }
+
+    #[link(name = "cfgmgr32")]
+    unsafe extern "system" {
+        fn CM_Get_Parent(parent: *mut u32, dev_inst: u32, flags: u32) -> u32;
+        fn CM_Get_DevNode_Registry_PropertyW(
+            dev_inst: u32,
+            property: u32,
+            reg_data_type: *mut u32,
+            buffer: *mut c_void,
+            length: *mut u32,
+            flags: u32,
+        ) -> u32;
+    }
+
+    fn utf16_buf_to_string(buf: &[u8]) -> String {
+        let units: Vec<u16> = buf
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        String::from_utf16_lossy(&units).trim().to_string()
+    }
+
+    fn read_dev_prop(set: *mut c_void, data: &SpDevInfoData, prop: u32) -> Option<String> {
+        let mut buf = [0u8; 512];
+        let mut required = 0u32;
+        let ok = unsafe {
+            SetupDiGetDeviceRegistryPropertyW(
+                set,
+                data,
+                prop,
+                ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut required,
+            )
+        };
+        if ok != 0 {
+            let s = utf16_buf_to_string(&buf);
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    fn read_node_prop(dev_inst: u32, prop: u32) -> Option<String> {
+        let mut buf = [0u8; 512];
+        let mut len = buf.len() as u32;
+        let cr = unsafe {
+            CM_Get_DevNode_Registry_PropertyW(
+                dev_inst,
+                prop,
+                ptr::null_mut(),
+                buf.as_mut_ptr() as *mut c_void,
+                &mut len,
+                0,
+            )
+        };
+        if cr == CR_SUCCESS {
+            let s = utf16_buf_to_string(&buf);
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    pub fn query_port_parent_chains() -> HashMap<String, Vec<String>> {
+        let mut result = HashMap::new();
+        let set = unsafe {
+            SetupDiGetClassDevsW(
+                &GUID_DEVCLASS_PORTS,
+                ptr::null(),
+                ptr::null_mut(),
+                DIGCF_PRESENT,
+            )
+        };
+        if set.is_null() || set == (-1isize) as *mut c_void {
+            return result;
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut info = SpDevInfoData {
+                cb_size: std::mem::size_of::<SpDevInfoData>() as u32,
+                class_guid: Guid {
+                    data1: 0,
+                    data2: 0,
+                    data3: 0,
+                    data4: [0; 8],
+                },
+                dev_inst: 0,
+                reserved: 0,
+            };
+            if unsafe { SetupDiEnumDeviceInfo(set, index, &mut info) } == 0 {
+                break;
+            }
+            index += 1;
+
+            let Some(friendly) = read_dev_prop(set, &info, SPDRP_FRIENDLYNAME)
+                .or_else(|| read_dev_prop(set, &info, SPDRP_DEVICEDESC))
+            else {
+                continue;
+            };
+            let Some(com_name) = super::extract_com_name(&friendly) else {
+                continue;
+            };
+
+            let mut chain = Vec::new();
+            let mut current = info.dev_inst;
+            for _ in 0..4 {
+                let mut parent = 0u32;
+                if unsafe { CM_Get_Parent(&mut parent, current, 0) } != CR_SUCCESS || parent == 0 {
+                    break;
+                }
+                if let Some(name) = read_node_prop(parent, CM_DRP_FRIENDLYNAME)
+                    .or_else(|| read_node_prop(parent, CM_DRP_DEVICEDESC))
+                {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.contains("pci express root complex") || lower.contains("acpi") {
+                        break;
+                    }
+                    if chain.last().map(String::as_str) != Some(name.as_str()) {
+                        chain.push(name);
+                    }
+                }
+                current = parent;
+            }
+            if !chain.is_empty() {
+                result.insert(com_name, chain);
+            }
+        }
+
+        unsafe {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+        result
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_topology {
+    use std::collections::HashMap;
+    pub fn query_port_parent_chains() -> HashMap<String, Vec<String>> {
+        HashMap::new()
+    }
 }
 
 pub fn list_ports() -> Vec<PortInfo> {
+    let parent_chains = win_topology::query_port_parent_chains();
     serialport::available_ports()
         .unwrap_or_default()
         .into_iter()
         .map(|port| {
-            let description = match &port.port_type {
-                SerialPortType::UsbPort(info) => info
-                    .product
-                    .clone()
-                    .or_else(|| info.manufacturer.clone())
-                    .unwrap_or_else(|| "USB 串口".into()),
-                SerialPortType::BluetoothPort => "经典蓝牙 SPP".into(),
-                SerialPortType::PciPort => "PCI 串口".into(),
-                _ => "串口".into(),
-            };
+            let key = port.port_name.to_ascii_uppercase();
+            let parent_chain = parent_chains.get(&key).cloned().unwrap_or_default();
+            let (kind, description, vid_pid, chip_hint, manufacturer, product, serial_number) =
+                match &port.port_type {
+                    SerialPortType::UsbPort(info) => {
+                        let chip = known_usb_chip(info.vid, info.pid).map(str::to_string);
+                        let desc = info
+                            .product
+                            .clone()
+                            .or_else(|| chip.clone())
+                            .or_else(|| info.manufacturer.clone())
+                            .unwrap_or_else(|| "USB 串口".into());
+                        (
+                            "USB 串口".into(),
+                            desc,
+                            Some(format!("{:04X}:{:04X}", info.vid, info.pid)),
+                            chip,
+                            info.manufacturer.clone(),
+                            info.product.clone(),
+                            info.serial_number.clone(),
+                        )
+                    }
+                    SerialPortType::BluetoothPort => (
+                        "经典蓝牙 SPP".into(),
+                        "经典蓝牙 SPP".into(),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    SerialPortType::PciPort => (
+                        "PCI 串口".into(),
+                        "PCI 串口".into(),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
+                    _ => ("串口".into(), "串口".into(), None, None, None, None, None),
+                };
             PortInfo {
                 label: format!("{} — {}", port.port_name, description),
                 name: port.port_name,
+                kind,
+                vid_pid,
+                chip_hint,
+                manufacturer,
+                product,
+                serial_number,
+                parent_chain,
             }
         })
         .collect()
@@ -1084,5 +1381,19 @@ mod tests {
         let line = hex_message(0x10, &[0x41, 0x00, 0x7F, 0xFF]);
         assert!(line.starts_with("00000010  41 00 7F FF"));
         assert!(line.ends_with("|A...|"));
+    }
+
+    #[test]
+    fn identifies_common_usb_serial_chips_and_extracts_com_name() {
+        assert_eq!(known_usb_chip(0x1A86, 0x7523), Some("CH340"));
+        assert_eq!(known_usb_chip(0x10C4, 0xEA60), Some("CP2102 / CP210x"));
+        assert_eq!(known_usb_chip(0x0403, 0x6001), Some("FT232R"));
+        assert_eq!(known_usb_chip(0x0483, 0x374B), Some("ST-Link VCP"));
+        assert_eq!(known_usb_chip(0x303A, 0x1001), Some("ESP32 USB JTAG/Serial"));
+        assert_eq!(
+            extract_com_name("USB-SERIAL CH340 (COM12)").as_deref(),
+            Some("COM12")
+        );
+        assert_eq!(extract_com_name("Generic Device"), None);
     }
 }

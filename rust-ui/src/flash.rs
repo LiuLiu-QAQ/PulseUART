@@ -75,6 +75,8 @@ pub enum FlashEvent {
         percent: f32,
         sent_packets: usize,
         total_packets: usize,
+        bytes_done: usize,
+        bytes_total: usize,
     },
     OptionBytesRead {
         family: String,
@@ -210,10 +212,13 @@ fn run_flash(
             }
         }
         let percent = ((index + 1) as f32 / total_packets as f32 * 100.0).min(100.0);
+        let bytes_done = (offset + chunk_size).min(data.len());
         let _ = events.send(FlashEvent::Progress {
             percent,
             sent_packets: index + 1,
             total_packets,
+            bytes_done,
+            bytes_total: data.len(),
         });
     }
 
@@ -231,24 +236,29 @@ fn run_flash(
         percent: 100.0,
         sent_packets: total_packets,
         total_packets,
+        bytes_done: data.len(),
+        bytes_total: data.len(),
     });
     let elapsed_secs = started.elapsed().as_secs_f32();
+    let avg_rate = crate::backend::format_rate(data.len() as f64 / elapsed_secs.max(0.001) as f64);
     let message = if total_retries > 0 {
         let loss_rate = total_retries as f32 / (total_packets + total_retries).max(1) as f32 * 100.0;
         format!(
-            "烧录成功：{}（{} 字节，耗时 {:.1}s，重传 {} 次，丢包率 {:.1}%）。",
+            "烧录成功：{}（{} 字节，耗时 {:.1}s，平均 {}，重传 {} 次，丢包率 {:.1}%）。",
             name,
             data.len(),
             elapsed_secs,
+            avg_rate,
             total_retries,
             loss_rate
         )
     } else {
         format!(
-            "烧录成功：{}（{} 字节，耗时 {:.1}s，无丢包）。",
+            "烧录成功：{}（{} 字节，耗时 {:.1}s，平均 {}，无丢包）。",
             name,
             data.len(),
-            elapsed_secs
+            elapsed_secs,
+            avg_rate
         )
     };
     log(events, &message);
