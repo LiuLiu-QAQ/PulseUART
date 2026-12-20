@@ -565,7 +565,7 @@ impl PulseUartApp {
                                         div()
                                             .text_xl()
                                             .font_semibold()
-                                            .child("PulseUART 2.0"),
+                                            .child("PulseUART 2.1"),
                                     )
                                     .child(
                                         div()

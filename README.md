@@ -121,7 +121,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 <summary><b>日志格式、配置路径与支持设备</b></summary>
 
 ```text
-# PulseUART 2.0.0
+# PulseUART 2.1.0
 # Started: 2026-12-20T18:00:00.123+08:00
 # Port: COM5 — USB-SERIAL CH340
 # Serial: 115200 8N1 | Flow: None | Encoding: UTF-8 | Mode: Text
@@ -186,7 +186,7 @@ PulseUART/
 
 ## 作者与致谢
 
-点击名片访问 GitHub 主页（自动适配浅色 / 深色主题）：
+点击名片访问 GitHub 主页：
 
 <p align="center"><a href="https://github.com/LiuLiu-QAQ"><picture><source media="(prefers-color-scheme: dark)" srcset="rust-ui/assets/liuliu-qaq-dark.svg"><img src="rust-ui/assets/liuliu-qaq-light.svg" alt="LiuLiu-QAQ - 主作者" width="49%"></picture></a> <a href="https://github.com/NoxiousKoala1"><picture><source media="(prefers-color-scheme: dark)" srcset="rust-ui/assets/noxiouskoala1-dark.svg"><img src="rust-ui/assets/noxiouskoala1-light.svg" alt="NoxiousKoala1 - 协作者" width="49%"></picture></a></p>
 
