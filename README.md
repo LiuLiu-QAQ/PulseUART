@@ -79,6 +79,17 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
   <img src="docs/images/preview-settings-light.png" alt="PulseUART 设置界面" width="100%">
 </picture>
 
+<details>
+<summary><b>深色模式预览</b></summary>
+
+<p>串口调试主界面（深色）：</p>
+<img src="docs/images/preview-debug-dark.png" alt="PulseUART 串口调试主界面（深色模式）" width="100%">
+
+<p>设置界面（深色）：</p>
+<img src="docs/images/preview-settings-dark.png" alt="PulseUART 设置界面（深色模式）" width="100%">
+
+</details>
+
 ---
 
 ## 技术手册
