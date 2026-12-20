@@ -1,9 +1,13 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 extern crate gpui_kit as gpui;
 
+mod author_cards;
 mod backend;
 mod flash;
 mod model;
 mod stm_isp;
+mod ui;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -16,35 +20,43 @@ use backend::{
 };
 use chrono::Local;
 use flash::{FlashEvent, FlashPacketSize, FlashRequest, FlashTransport};
-use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::animation::EffectTransition;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IndexPath, Sizable, Theme, ThemeMode, TitleBar,
-    button::{Button, ButtonVariants},
-    checkbox::Checkbox,
-    h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    progress::Progress,
-    scroll::ScrollableElement,
-    select::{SearchableVec, Select, SelectEvent, SelectState},
-    tab::{Tab, TabBar},
+    ActiveTheme, IndexPath, Theme, ThemeMode, TitleBar,
+    input::{InputEvent, InputState, TextareaState},
+    select::{SearchableVec, SelectEvent, SelectState},
     v_flex,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use model::{
     AppSettings, DisplayMode, Encoding, FilterMode, FlowOpt, ParityOpt, SendNewline, StopOpt,
+    append_program_log, parse_flymcu_ini, program_log_path, read_program_log_lines,
 };
 use smol::Timer;
-use stm_isp::{IspOperation, IspRequest, ResetIspMode};
+use author_cards::{
+    AVATAR_KOALA_JPG, AVATAR_LIULIU_JPG, AuthorCardAssets, AuroraBlob, KOALA_CARD_DARK_SVG,
+    KOALA_CARD_LIGHT_SVG, LIULIU_CARD_DARK_SVG, LIULIU_CARD_LIGHT_SVG, ABOUT_CARD_COLLAPSE_SECS,
+    ABOUT_CARD_EXPAND_SECS, interpolate_card_expand, make_aurora_blob_svg, make_scrolling_wave_svg,
+    strip_svg_aurora_layer,
+};
+use ui::{
+    apply_brand_theme, flash_baud_values, isp_baud_values, make_select, packet_size_from_setting,
+    ports_present, push_history, selected_index_for, validate_firmware_path,
+    wired_protocol_label_index, wired_protocol_value,
+};
+use stm_isp::{
+    F1OptionConfig, IspOperation, IspRequest, ResetIspMode, compress_f1_option_bytes_to_hex,
+    parse_f1_option_hex,
+};
 
 const MAX_HISTORY_ENTRIES: usize = 4000;
 
-type StringSelect = Entity<SelectState<SearchableVec<String>>>;
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/pulseuart-icon.png");
+
+pub(crate) type StringSelect = Entity<SelectState<SearchableVec<String>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
+pub(crate) enum Page {
     Debug = 0,
     WiredFlash = 1,
     WirelessFlash = 2,
@@ -52,18 +64,18 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 4] = [
+    pub(crate) const ALL: [Page; 4] = [
         Page::Debug,
         Page::WiredFlash,
         Page::WirelessFlash,
         Page::About,
     ];
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Page::Debug => "串口调试",
             Page::WiredFlash => "有线烧录",
@@ -73,157 +85,201 @@ impl Page {
     }
 }
 
-struct ActiveSession {
-    info: SessionInfo,
-    control: SessionControl,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum IspSubTab {
+    #[default]
+    Basic = 0,
+    Options = 1,
+    Protection = 2,
+    History = 3,
 }
 
-struct SerialLogApp {
-    settings: AppSettings,
-    _subscriptions: Vec<Subscription>,
-    events_tx: Sender<backend::BackendEvent>,
-    flash_tx: Sender<FlashEvent>,
-    page: Page,
-    page_epoch: u64,
-
-    ports: Vec<PortInfo>,
-    port_select: StringSelect,
-    baud_select: StringSelect,
-    data_bits_select: StringSelect,
-    parity_select: StringSelect,
-    stop_bits_select: StringSelect,
-    flow_select: StringSelect,
-    encoding_select: StringSelect,
-    display_select: StringSelect,
-    idle_select: StringSelect,
-    filter_mode_select: StringSelect,
-    newline_select: StringSelect,
-    wired_port_select: StringSelect,
-    wired_baud_select: StringSelect,
-    wired_protocol_select: StringSelect,
-    isp_baud_select: StringSelect,
-    isp_reset_isp_select: StringSelect,
-    wireless_port_select: StringSelect,
-    wireless_baud_select: StringSelect,
-    wireless_mode_select: StringSelect,
-    packet_size_select: StringSelect,
-
-    filter_input: Entity<InputState>,
-    send_input: Entity<TextareaState>,
-    send_interval_input: Entity<InputState>,
-    wifi_host_input: Entity<InputState>,
-    wifi_port_input: Entity<InputState>,
-    bt_name_input: Entity<InputState>,
-    bt_mac_input: Entity<InputState>,
-
-    auto_scroll: bool,
-    save_raw: bool,
-    filter_case_sensitive: bool,
-    send_hex: bool,
-    timed_send: bool,
-    last_timed_send: Instant,
-
-    compiled_filter: Option<CompiledFilter>,
-    filter_error: Option<String>,
-    history: VecDeque<DisplayEntry>,
-    visible: VecDeque<DisplayEntry>,
-    visible_snapshot: Arc<Vec<DisplayEntry>>,
-    log_scroll: UniformListScrollHandle,
-
-    opening: bool,
-    pending_session_id: Option<u64>,
-    pending_cancel: Option<Arc<AtomicBool>>,
-    next_session_id: u64,
-    active: Option<ActiveSession>,
-    last_info: Option<SessionInfo>,
-
-    received_bytes: u64,
-    sent_bytes: u64,
-    total_entries: u64,
-    rx_rate: f64,
-    tx_rate: f64,
-    rx_history: VecDeque<f64>,
-    tx_history: VecDeque<f64>,
-    last_sample: Instant,
-    last_rx_sample: u64,
-    last_tx_sample: u64,
-
-    status: String,
-    error: Option<String>,
-
-    flash_cancel: Option<Arc<AtomicBool>>,
-    flash_running: bool,
-    flash_progress: f32,
-    flash_sent_packets: usize,
-    flash_total_packets: usize,
-    flash_status: String,
-    flash_log: VecDeque<String>,
-    flash_log_snapshot: Arc<Vec<String>>,
-    flash_log_scroll: UniformListScrollHandle,
-}
-
-fn make_select(
-    items: Vec<String>,
-    selected: usize,
-    window: &mut Window,
-    cx: &mut Context<SerialLogApp>,
-) -> StringSelect {
-    let selected = selected.min(items.len().saturating_sub(1));
-    cx.new(|cx| {
-        SelectState::new(
-            SearchableVec::new(items),
-            Some(IndexPath::new(selected)),
-            window,
-            cx,
-        )
-    })
-}
-
-fn selected_index_for<T: PartialEq>(items: &[T], value: &T) -> usize {
-    items.iter().position(|item| item == value).unwrap_or(0)
-}
-
-fn flash_baud_values(current: u32) -> Vec<u32> {
-    let mut values = vec![
-        9600, 19200, 38400, 57600, 115200, 230400, 256000, 460800, 921600,
+impl IspSubTab {
+    pub(crate) const ALL: [IspSubTab; 4] = [
+        IspSubTab::Basic,
+        IspSubTab::Options,
+        IspSubTab::Protection,
+        IspSubTab::History,
     ];
-    if !values.contains(&current) {
-        values.push(current);
-        values.sort_unstable();
-    }
-    values
-}
 
-fn isp_baud_values(current: u32) -> Vec<u32> {
-    let mut values = vec![
-        600, 1200, 4800, 9600, 14400, 19200, 38400, 57600, 76800, 115200, 128000, 230400, 256000,
-        460800,
-    ];
-    if !values.contains(&current) {
-        values.push(current);
-        values.sort_unstable();
+    pub(crate) fn index(self) -> usize {
+        self as usize
     }
-    values
-}
 
-fn packet_size_from_setting(value: u8) -> FlashPacketSize {
-    match value {
-        1 => FlashPacketSize::K1,
-        2 => FlashPacketSize::K128,
-        _ => FlashPacketSize::K2,
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            IspSubTab::Basic => "基础编程",
+            IspSubTab::Options => "选项字节",
+            IspSubTab::Protection => "保护与恢复",
+            IspSubTab::History => "烧录历史",
+        }
     }
 }
 
-fn wired_protocol_label_index(value: u8) -> usize {
-    if value == 1 { 0 } else { 1 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PendingDangerAction {
+    EraseChip,
+    UnprotectChip,
+    WriteUnprotect,
+    ReadoutProtect,
+    WriteF1Options([u8; 8]),
 }
 
-fn wired_protocol_value(label: &str) -> u8 {
-    if label.starts_with("STM32") { 1 } else { 0 }
+impl PendingDangerAction {
+    pub(crate) fn title(&self) -> &'static str {
+        match self {
+            Self::EraseChip => "确认执行全片擦除？",
+            Self::UnprotectChip => "确认解除读保护（0x92）？",
+            Self::WriteUnprotect => "确认解除写保护（0x73）？",
+            Self::ReadoutProtect => "高危：确认启用读保护（0x82）？",
+            Self::WriteF1Options(_) => "确认写入 STM32F1 选项字节？",
+        }
+    }
+
+    pub(crate) fn warning(&self) -> &'static str {
+        match self {
+            Self::EraseChip => "将清空芯片主 FLASH 中的全部程序与数据，执行期间请勿断电。",
+            Self::UnprotectChip => "解除 Level 1 读保护时会强制全片擦除主 FLASH，并触发芯片自动复位与重同步。",
+            Self::WriteUnprotect => "将清除写保护位（WRP），芯片完成后会自动复位并重新同步。",
+            Self::ReadoutProtect => "启用读保护 Level 1 后将禁止读取 FLASH；以后如需再次读取或烧录，必须执行 0x92 解除保护并全片擦除！",
+            Self::WriteF1Options(_) => "将向 STM32F1 地址 0x1FFFF800 写入带反码的 16 字节选项字节；若 RDP 不为 0xA5 将启用读保护。",
+        }
+    }
+
+    pub(crate) fn confirm_label(&self) -> &'static str {
+        match self {
+            Self::EraseChip => "确认擦除",
+            Self::UnprotectChip => "确认解除读保护",
+            Self::WriteUnprotect => "确认解除写保护",
+            Self::ReadoutProtect => "确认启用读保护",
+            Self::WriteF1Options(_) => "确认写入",
+        }
+    }
 }
 
-impl SerialLogApp {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+pub(crate) struct ActiveSession {
+    pub(crate) info: SessionInfo,
+    pub(crate) control: SessionControl,
+}
+
+pub(crate) struct PulseUartApp {
+    pub(crate) settings: AppSettings,
+    pub(crate) _subscriptions: Vec<Subscription>,
+    pub(crate) events_tx: Sender<backend::BackendEvent>,
+    pub(crate) flash_tx: Sender<FlashEvent>,
+    pub(crate) page: Page,
+    pub(crate) page_epoch: u64,
+
+    pub(crate) ports: Vec<PortInfo>,
+    pub(crate) port_select: StringSelect,
+    pub(crate) baud_select: StringSelect,
+    pub(crate) data_bits_select: StringSelect,
+    pub(crate) parity_select: StringSelect,
+    pub(crate) stop_bits_select: StringSelect,
+    pub(crate) flow_select: StringSelect,
+    pub(crate) encoding_select: StringSelect,
+    pub(crate) display_select: StringSelect,
+    pub(crate) idle_select: StringSelect,
+    pub(crate) filter_mode_select: StringSelect,
+    pub(crate) newline_select: StringSelect,
+    pub(crate) wired_port_select: StringSelect,
+    pub(crate) wired_baud_select: StringSelect,
+    pub(crate) wired_protocol_select: StringSelect,
+    pub(crate) isp_baud_select: StringSelect,
+    pub(crate) isp_reset_isp_select: StringSelect,
+    pub(crate) wireless_port_select: StringSelect,
+    pub(crate) wireless_baud_select: StringSelect,
+    pub(crate) wireless_mode_select: StringSelect,
+    pub(crate) packet_size_select: StringSelect,
+
+    pub(crate) filter_input: Entity<InputState>,
+    pub(crate) send_input: Entity<TextareaState>,
+    pub(crate) send_interval_input: Entity<InputState>,
+    pub(crate) wifi_host_input: Entity<InputState>,
+    pub(crate) wifi_port_input: Entity<InputState>,
+    pub(crate) bt_name_input: Entity<InputState>,
+    pub(crate) bt_mac_input: Entity<InputState>,
+    pub(crate) isp_f1_option_input: Entity<InputState>,
+
+    pub(crate) auto_scroll: bool,
+    pub(crate) save_raw: bool,
+    pub(crate) filter_case_sensitive: bool,
+    pub(crate) send_hex: bool,
+    pub(crate) timed_send: bool,
+    pub(crate) last_timed_send: Instant,
+
+    pub(crate) compiled_filter: Option<CompiledFilter>,
+    pub(crate) filter_error: Option<String>,
+    pub(crate) history: VecDeque<DisplayEntry>,
+    pub(crate) visible: VecDeque<DisplayEntry>,
+    pub(crate) visible_snapshot: Arc<Vec<DisplayEntry>>,
+    pub(crate) log_scroll: UniformListScrollHandle,
+
+    pub(crate) opening: bool,
+    pub(crate) pending_session_id: Option<u64>,
+    pub(crate) pending_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) next_session_id: u64,
+    pub(crate) active: Option<ActiveSession>,
+    pub(crate) last_info: Option<SessionInfo>,
+
+    pub(crate) received_bytes: u64,
+    pub(crate) sent_bytes: u64,
+    pub(crate) total_entries: u64,
+    pub(crate) rx_rate: f64,
+    pub(crate) tx_rate: f64,
+    pub(crate) rx_history: VecDeque<f64>,
+    pub(crate) tx_history: VecDeque<f64>,
+    pub(crate) last_sample: Instant,
+    pub(crate) last_rx_sample: u64,
+    pub(crate) last_tx_sample: u64,
+
+    pub(crate) status: String,
+    pub(crate) error: Option<String>,
+
+    pub(crate) flash_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) flash_running: bool,
+    pub(crate) flash_progress: f32,
+    pub(crate) flash_sent_packets: usize,
+    pub(crate) flash_total_packets: usize,
+    pub(crate) flash_status: String,
+    pub(crate) flash_log: VecDeque<String>,
+    pub(crate) flash_log_snapshot: Arc<Vec<String>>,
+    pub(crate) flash_log_scroll: UniformListScrollHandle,
+
+    pub(crate) isp_sub_tab: IspSubTab,
+    pub(crate) pending_danger: Option<PendingDangerAction>,
+    pub(crate) pending_f1_option_sync: Option<String>,
+    pub(crate) pending_reset_mode_sync: Option<u8>,
+    pub(crate) last_option_family: String,
+    pub(crate) last_option_model: String,
+    pub(crate) last_option_pid: Option<u16>,
+    pub(crate) last_option_rdp: Option<u8>,
+    pub(crate) last_option_bytes: Vec<u8>,
+    pub(crate) program_logs: Vec<String>,
+    pub(crate) active_flash_target: String,
+    pub(crate) active_flash_detail: String,
+
+    pub(crate) app_icon: Arc<Image>,
+    pub(crate) avatar_liuliu: Arc<Image>,
+    pub(crate) avatar_koala: Arc<Image>,
+    pub(crate) card_liuliu_light: Arc<Image>,
+    pub(crate) card_liuliu_dark: Arc<Image>,
+    pub(crate) card_koala_light: Arc<Image>,
+    pub(crate) card_koala_dark: Arc<Image>,
+    pub(crate) card_assets: Option<AuthorCardAssets>,
+    pub(crate) about_anim_start: Instant,
+    pub(crate) about_intro_started: Option<Instant>,
+    pub(crate) about_card_hovered: [bool; 2],
+    pub(crate) about_card_expand: [f32; 2],
+    pub(crate) about_card_from: [f32; 2],
+    pub(crate) about_card_target: [f32; 2],
+    pub(crate) about_card_anim_start: [Instant; 2],
+    pub(crate) about_card_duration: [f32; 2],
+    pub(crate) about_anim_loop_active: bool,
+}
+
+impl PulseUartApp {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = AppSettings::load();
         Theme::change(
             if settings.dark_theme {
@@ -494,6 +550,11 @@ impl SerialLogApp {
             InputState::new(window, cx)
                 .placeholder("AA:BB:CC:DD:EE:FF（仅用于识别）")
                 .default_value(settings.bt_mac.clone())
+        });
+        let isp_f1_option_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("A5FFFFFFFFFFFFFF")
+                .default_value(settings.isp_f1_option_hex.clone())
         });
 
         let mut subscriptions = Vec::new();
@@ -844,6 +905,21 @@ impl SerialLogApp {
             },
         ));
         subscriptions.push(cx.subscribe_in(
+            &isp_f1_option_input,
+            window,
+            |this, state, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.settings.isp_f1_option_hex = state
+                        .read(cx)
+                        .value()
+                        .to_string()
+                        .to_ascii_uppercase();
+                    this.settings.save();
+                    cx.notify();
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
             &bt_mac_input,
             window,
             |this, state, event: &InputEvent, _, cx| {
@@ -910,6 +986,7 @@ impl SerialLogApp {
             wifi_port_input,
             bt_name_input,
             bt_mac_input,
+            isp_f1_option_input,
             compiled_filter,
             filter_error,
             history: VecDeque::new(),
@@ -947,7 +1024,166 @@ impl SerialLogApp {
             flash_log: VecDeque::new(),
             flash_log_snapshot: Arc::new(Vec::new()),
             flash_log_scroll: UniformListScrollHandle::new(),
+            isp_sub_tab: IspSubTab::Basic,
+            pending_danger: None,
+            pending_f1_option_sync: None,
+            pending_reset_mode_sync: None,
+            last_option_family: String::new(),
+            last_option_model: String::new(),
+            last_option_pid: None,
+            last_option_rdp: None,
+            last_option_bytes: Vec::new(),
+            program_logs: read_program_log_lines(200),
+            active_flash_target: String::new(),
+            active_flash_detail: String::new(),
+            app_icon: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                APP_ICON_PNG.to_vec(),
+            )),
+            avatar_liuliu: Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                AVATAR_LIULIU_JPG.to_vec(),
+            )),
+            avatar_koala: Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                AVATAR_KOALA_JPG.to_vec(),
+            )),
+            card_liuliu_light: Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                LIULIU_CARD_LIGHT_SVG.to_vec(),
+            )),
+            card_liuliu_dark: Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                LIULIU_CARD_DARK_SVG.to_vec(),
+            )),
+            card_koala_light: Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                KOALA_CARD_LIGHT_SVG.to_vec(),
+            )),
+            card_koala_dark: Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                KOALA_CARD_DARK_SVG.to_vec(),
+            )),
+            card_assets: None,
+            about_anim_start: Instant::now(),
+            about_intro_started: None,
+            about_card_hovered: [false; 2],
+            about_card_expand: [1.0, 1.0],
+            about_card_from: [1.0, 1.0],
+            about_card_target: [1.0, 1.0],
+            about_card_anim_start: [Instant::now(); 2],
+            about_card_duration: [ABOUT_CARD_EXPAND_SECS; 2],
+            about_anim_loop_active: false,
         };
+
+        // Pre-rasterize transparent SVG card overlays & soft aurora blobs at
+        // matched resolutions (GPUI internally multiplies scale_factor by
+        // SMOOTH_SVG_SCALE_FACTOR = 2.0):
+        //   overlay: 0.5 -> 720x192 (~2.2 MB total vs ~35 MB at 2.0)
+        //   blob:    0.25 -> 128x128 (~1.1 MB total vs ~19 MB at 1.0)
+        //   wave:    0.5 -> 1440x192 (~4.4 MB total vs ~18 MB at 1.0)
+        let svg_renderer = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    let render_overlay = |raw: &[u8]| -> Option<Arc<RenderImage>> {
+                        let stripped = strip_svg_aurora_layer(raw)?;
+                        svg_renderer.render_single_frame(&stripped, 0.5).ok()
+                    };
+                    let build_blob = |color: &str,
+                                      stops: [(&str, &str); 4],
+                                      cx: f32,
+                                      cy: f32,
+                                      r: f32,
+                                      dx: f32,
+                                      dx_period: f32,
+                                      dy: f32,
+                                      dy_period: f32,
+                                      scale_delta: f32,
+                                      scale_period: f32|
+                     -> Option<AuroraBlob> {
+                        let bytes = make_aurora_blob_svg(color, stops);
+                        let image = svg_renderer.render_single_frame(&bytes, 0.25).ok()?;
+                        Some(AuroraBlob {
+                            image,
+                            cx,
+                            cy,
+                            r,
+                            dx,
+                            dx_period,
+                            dy,
+                            dy_period,
+                            scale_delta,
+                            scale_period,
+                        })
+                    };
+                    let overlays = [
+                        render_overlay(LIULIU_CARD_LIGHT_SVG)?,
+                        render_overlay(LIULIU_CARD_DARK_SVG)?,
+                        render_overlay(KOALA_CARD_LIGHT_SVG)?,
+                        render_overlay(KOALA_CARD_DARK_SVG)?,
+                    ];
+                    let ll_light_blobs = vec![
+                        build_blob("#86b0df", [("0", "0.70"), (".35", "0.50"), (".7", "0.18"), ("1", "0")], 130., 100., 175., 240., 5.2, -52., 4.0, 0.24, 6.2)?,
+                        build_blob("#e091ae", [("0", "0.58"), (".35", "0.42"), (".7", "0.15"), ("1", "0")], 420., 22., 180., -260., 5.8, 74., 4.6, 0.20, 6.8)?,
+                        build_blob("#7ad5d5", [("0", "0.62"), (".35", "0.45"), (".7", "0.16"), ("1", "0")], 630., 168., 180., -260., 5.5, -72., 4.8, 0.24, 6.0)?,
+                        build_blob("#e6a67f", [("0", "0.52"), (".35", "0.38"), (".7", "0.14"), ("1", "0")], 300., 200., 155., 230., 6.1, -92., 5.0, 0.20, 7.2)?,
+                        build_blob("#86b0df", [("0", "0.46"), (".35", "0.33"), (".7", "0.12"), ("1", "0")], 560., 56., 140., -210., 4.9, 60., 4.2, 0.28, 5.6)?,
+                    ];
+                    let ll_dark_blobs = vec![
+                        build_blob("#5d8ed6", [("0", "0.84"), (".35", "0.60"), (".7", "0.22"), ("1", "0")], 130., 100., 175., 240., 5.2, -52., 4.0, 0.24, 6.2)?,
+                        build_blob("#da6b9a", [("0", "0.72"), (".35", "0.52"), (".7", "0.18"), ("1", "0")], 420., 22., 180., -260., 5.8, 74., 4.6, 0.20, 6.8)?,
+                        build_blob("#45cad1", [("0", "0.78"), (".35", "0.56"), (".7", "0.20"), ("1", "0")], 630., 168., 180., -260., 5.5, -72., 4.8, 0.24, 6.0)?,
+                        build_blob("#d98766", [("0", "0.62"), (".35", "0.45"), (".7", "0.16"), ("1", "0")], 300., 200., 155., 230., 6.1, -92., 5.0, 0.20, 7.2)?,
+                        build_blob("#5d8ed6", [("0", "0.52"), (".35", "0.36"), (".7", "0.13"), ("1", "0")], 560., 56., 140., -210., 4.9, 60., 4.2, 0.28, 5.6)?,
+                    ];
+                    let nk_light_blobs = vec![
+                        build_blob("#4f8ef7", [("0", "0.66"), (".38", "0.46"), (".72", "0.16"), ("1", "0")], 140., 110., 185., 260., 5.2, -46., 4.2, 0.22, 6.0)?,
+                        build_blob("#8b5cf6", [("0", "0.54"), (".38", "0.38"), (".72", "0.14"), ("1", "0")], 580., 68., 195., -250., 5.8, 56., 4.7, 0.20, 6.6)?,
+                        build_blob("#2dd4bf", [("0", "0.52"), (".38", "0.36"), (".72", "0.13"), ("1", "0")], 380., 176., 170., 220., 6.1, -68., 5.0, 0.22, 6.2)?,
+                        build_blob("#38bdf8", [("0", "0.48"), (".38", "0.34"), (".72", "0.12"), ("1", "0")], 520., 20., 155., -220., 4.8, 62., 4.4, 0.24, 5.5)?,
+                    ];
+                    let nk_dark_blobs = vec![
+                        build_blob("#3b82f6", [("0", "0.78"), (".38", "0.54"), (".72", "0.19"), ("1", "0")], 140., 110., 185., 260., 5.2, -46., 4.2, 0.22, 6.0)?,
+                        build_blob("#7c3aed", [("0", "0.68"), (".38", "0.46"), (".72", "0.16"), ("1", "0")], 580., 68., 195., -250., 5.8, 56., 4.7, 0.20, 6.6)?,
+                        build_blob("#14b8a6", [("0", "0.60"), (".38", "0.42"), (".72", "0.15"), ("1", "0")], 380., 176., 170., 220., 6.1, -68., 5.0, 0.22, 6.2)?,
+                        build_blob("#38bdf8", [("0", "0.56"), (".38", "0.38"), (".72", "0.13"), ("1", "0")], 520., 20., 155., -220., 4.8, 62., 4.4, 0.24, 5.5)?,
+                    ];
+                    let render_wave = |color: &str, opacity: &str, sw: &str, by: f32, amp: f32, ph: f32| {
+                        let bytes = make_scrolling_wave_svg(color, opacity, sw, by, amp, ph);
+                        svg_renderer.render_single_frame(&bytes, 0.5).ok()
+                    };
+                    let nk_wave_light = [
+                        render_wave("#0067c0", "0.30", "2.2", 156., 14., 0.0)?,
+                        render_wave("#6366f1", "0.22", "1.6", 168., 10., 1.8)?,
+                    ];
+                    let nk_wave_dark = [
+                        render_wave("#60a5fa", "0.42", "2.2", 156., 14., 0.0)?,
+                        render_wave("#a78bfa", "0.30", "1.6", 168., 10., 1.8)?,
+                    ];
+                    Some(AuthorCardAssets {
+                        overlays,
+                        ll_light_blobs,
+                        ll_dark_blobs,
+                        nk_light_blobs,
+                        nk_dark_blobs,
+                        nk_wave_light,
+                        nk_wave_dark,
+                    })
+                })
+                .await;
+            if let Some(assets) = rendered {
+                let _ = this.update(cx, |this, cx| {
+                    this.card_assets = Some(assets);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        // About page card animations are spawned on-demand by ensure_about_anim_loop()
+        // so idle pages and collapsed cards incur zero timer wakeups and zero redraws.
 
         if !app.ports.is_empty() {
             let first_port = app.ports[0].name.clone();
@@ -966,7 +1202,7 @@ impl SerialLogApp {
         app
     }
 
-    fn start_polling(
+    pub(crate) fn start_polling(
         &mut self,
         receiver: Receiver<backend::BackendEvent>,
         flash_receiver: Receiver<FlashEvent>,
@@ -1007,7 +1243,7 @@ impl SerialLogApp {
         .detach();
     }
 
-    fn handle_backend_events(&mut self, events: Vec<backend::BackendEvent>) {
+    pub(crate) fn handle_backend_events(&mut self, events: Vec<backend::BackendEvent>) {
         for event in events {
             match event {
                 backend::BackendEvent::Opened { info, control } => {
@@ -1120,16 +1356,133 @@ impl SerialLogApp {
         }
     }
 
-    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+    pub(crate) fn set_about_card_target(&mut self, idx: usize, target: f32, now: Instant) {
+        if (self.about_card_target[idx] - target).abs() < 0.001 {
+            return;
+        }
+        let cur = self.about_card_expand[idx];
+        let base_secs = if target > cur {
+            ABOUT_CARD_EXPAND_SECS
+        } else {
+            ABOUT_CARD_COLLAPSE_SECS
+        };
+        let dist = (target - cur).abs().max(0.35);
+        self.about_card_from[idx] = cur;
+        self.about_card_target[idx] = target;
+        self.about_card_anim_start[idx] = now;
+        self.about_card_duration[idx] = base_secs * dist;
+    }
+
+    pub(crate) fn ensure_about_anim_loop(&mut self, cx: &mut Context<Self>) {
+        if self.about_anim_loop_active {
+            return;
+        }
+        self.about_anim_loop_active = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let next_delay = match this.update(cx, |this, cx| {
+                    let now = Instant::now();
+                    if this.page != Page::About {
+                        for i in 0..2 {
+                            this.about_card_hovered[i] = false;
+                            this.about_card_expand[i] = 0.0;
+                            this.about_card_from[i] = 0.0;
+                            this.about_card_target[i] = 0.0;
+                        }
+                        this.about_anim_loop_active = false;
+                        return None;
+                    }
+
+                    let intro_active = this
+                        .about_intro_started
+                        .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(2600));
+
+                    let mut transitioning = false;
+                    let mut any_expanded = false;
+                    for i in 0..2 {
+                        let desired = if intro_active || this.about_card_hovered[i] {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        this.set_about_card_target(i, desired, now);
+
+                        let cur = this.about_card_expand[i];
+                        let target = this.about_card_target[i];
+                        if (target - cur).abs() > 0.0005 {
+                            let elapsed = now
+                                .saturating_duration_since(this.about_card_anim_start[i])
+                                .as_secs_f32();
+                            let dur = this.about_card_duration[i].max(0.05);
+                            let u = (elapsed / dur).clamp(0.0, 1.0);
+                            let next =
+                                interpolate_card_expand(this.about_card_from[i], target, u);
+                            this.about_card_expand[i] =
+                                if (target - next).abs() <= 0.0008 || u >= 1.0 {
+                                    target
+                                } else {
+                                    next
+                                };
+                            transitioning = (target - this.about_card_expand[i]).abs() > 0.0005;
+                        }
+                        if this.about_card_expand[i] > 0.002 {
+                            any_expanded = true;
+                        }
+                    }
+
+                    let aurora_live = this.card_assets.is_some() && any_expanded;
+                    if transitioning || aurora_live || intro_active {
+                        cx.notify();
+                    }
+
+                    if transitioning {
+                        Some(Duration::from_millis(16))
+                    } else if aurora_live || intro_active {
+                        Some(Duration::from_millis(66))
+                    } else {
+                        this.about_anim_loop_active = false;
+                        None
+                    }
+                }) {
+                    Ok(delay) => delay,
+                    Err(_) => break,
+                };
+                let Some(delay) = next_delay else {
+                    break;
+                };
+                Timer::after(delay).await;
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
             self.page_epoch = self.page_epoch.wrapping_add(1);
             self.error = None;
+            if page == Page::About {
+                let now = Instant::now();
+                if self.about_intro_started.is_none() {
+                    self.about_intro_started = Some(now);
+                    self.about_card_expand = [1.0, 1.0];
+                    self.about_card_from = [1.0, 1.0];
+                    self.about_card_target = [1.0, 1.0];
+                }
+                self.ensure_about_anim_loop(cx);
+            } else {
+                self.about_card_hovered = [false; 2];
+                for i in 0..2 {
+                    self.about_card_expand[i] = 0.0;
+                    self.about_card_from[i] = 0.0;
+                    self.about_card_target[i] = 0.0;
+                }
+            }
             cx.notify();
         }
     }
 
-    fn append_flash_log(&mut self, line: String) {
+    pub(crate) fn append_flash_log(&mut self, line: String) {
         self.flash_log.push_back(line);
         while self.flash_log.len() > 1000 {
             self.flash_log.pop_front();
@@ -1138,12 +1491,12 @@ impl SerialLogApp {
         self.flash_log_scroll.scroll_to_bottom();
     }
 
-    fn push_flash_log(&mut self, message: impl AsRef<str>) {
+    pub(crate) fn push_flash_log(&mut self, message: impl AsRef<str>) {
         let line = format!("[{}] {}", Local::now().format("%H:%M:%S"), message.as_ref());
         self.append_flash_log(line);
     }
 
-    fn handle_flash_events(&mut self, events: Vec<FlashEvent>) {
+    pub(crate) fn handle_flash_events(&mut self, events: Vec<FlashEvent>) {
         for event in events {
             match event {
                 FlashEvent::Log(line) => self.append_flash_log(line),
@@ -1161,6 +1514,25 @@ impl SerialLogApp {
                         format!("正在写入固件：{}/{} 包", sent_packets, total_packets)
                     };
                 }
+                FlashEvent::OptionBytesRead {
+                    family,
+                    model,
+                    pid,
+                    rdp,
+                    bytes,
+                } => {
+                    if family == "STM32F1" {
+                        let compact = compress_f1_option_bytes_to_hex(&bytes);
+                        self.settings.isp_f1_option_hex = compact.clone();
+                        self.settings.save();
+                        self.pending_f1_option_sync = Some(compact);
+                    }
+                    self.last_option_family = family;
+                    self.last_option_model = model;
+                    self.last_option_pid = Some(pid);
+                    self.last_option_rdp = Some(rdp);
+                    self.last_option_bytes = bytes;
+                }
                 FlashEvent::Finished { success, message } => {
                     self.flash_running = false;
                     self.flash_cancel = None;
@@ -1171,13 +1543,24 @@ impl SerialLogApp {
                     } else {
                         self.error = Some(message.clone());
                     }
+                    if !self.active_flash_target.is_empty() {
+                        let detail = if self.active_flash_detail.is_empty() {
+                            message.clone()
+                        } else {
+                            format!("{} | {}", self.active_flash_detail, message)
+                        };
+                        append_program_log(success, &self.active_flash_target, &detail);
+                        self.program_logs = read_program_log_lines(200);
+                        self.active_flash_target.clear();
+                        self.active_flash_detail.clear();
+                    }
                     self.push_flash_log(message);
                 }
             }
         }
     }
 
-    fn choose_firmware(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_firmware(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.flash_running {
             return;
         }
@@ -1220,38 +1603,156 @@ impl SerialLogApp {
         .detach();
     }
 
-    fn validate_firmware(&self) -> Result<(String, String), String> {
+    pub(crate) fn validate_firmware(&self, require_bin: bool) -> Result<(String, String), String> {
         let path = self.settings.firmware_path.trim();
-        if path.is_empty() {
-            return Err("请先选择要烧录的 HEX / BIN / S19 固件文件。".into());
-        }
-        let path = std::path::Path::new(path);
-        if self.settings.wired_protocol == 0
-            && !path
-                .extension()
-                .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("bin"))
-        {
-            return Err("WHEELTEC BootLoader / IAP 模式仅支持 .bin 固件。".into());
-        }
-        let metadata =
-            std::fs::metadata(path).map_err(|error| format!("无法读取固件文件：{}", error))?;
-        if !metadata.is_file() {
-            return Err("所选固件路径不是文件。".into());
-        }
-        if metadata.len() == 0 {
-            return Err("固件大小为 0 字节。".into());
-        }
-        let name = if self.settings.firmware_name.trim().is_empty() {
-            path.file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "firmware".into())
-        } else {
-            self.settings.firmware_name.trim().to_string()
-        };
-        Ok((path.to_string_lossy().to_string(), name))
+        validate_firmware_path(path, &self.settings.firmware_name, require_bin)
     }
 
-    fn begin_flash(
+    pub(crate) fn import_flymcu_ini(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.flash_running {
+            return;
+        }
+        let start_dir = std::path::Path::new(&self.settings.export_dir).to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_title("导入 FlyMcu 配置文件（FlyMcu2188Config.ini）")
+                .set_directory(start_dir)
+                .add_filter("FlyMcu INI", &["ini"])
+                .pick_file()
+                .await
+            else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let Ok(bytes) = std::fs::read(&path) else {
+                let _ = this.update(cx, |this, cx| {
+                    this.fail_flash_start(format!("无法读取配置文件：{}", path.display()), cx);
+                });
+                return;
+            };
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(value) => value.to_string(),
+                Err(_) => encoding_rs::GBK.decode(&bytes).0.to_string(),
+            };
+            let patch = parse_flymcu_ini(&text);
+            let _ = this.update(cx, |this, cx| {
+                let mut applied = Vec::new();
+                if let Some(mode) = patch.reset_isp_mode {
+                    this.settings.isp_reset_isp_mode = mode;
+                    this.pending_reset_mode_sync = Some(mode);
+                    applied.push(format!("DTR/RTS={}", ResetIspMode::from_index(mode).label()));
+                }
+                if let Some(verify) = patch.verify {
+                    this.settings.isp_verify = verify;
+                    applied.push(format!("校验={verify}"));
+                }
+                if let Some(run_after) = patch.run_after {
+                    this.settings.isp_run_after = run_after;
+                    applied.push(format!("编程后执行={run_after}"));
+                }
+                if let Some(write_opt) = patch.write_default_options {
+                    this.settings.isp_write_default_options = write_opt;
+                    applied.push(format!("写默认选项字节={write_opt}"));
+                }
+                if let Some(reload) = patch.reload_before_flash {
+                    this.settings.isp_reload_before_flash = reload;
+                    applied.push(format!("编程前重载={reload}"));
+                }
+                if let Some(fw) = patch.firmware_path {
+                    let name = std::path::Path::new(&fw)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "firmware".into());
+                    this.settings.firmware_path = fw.clone();
+                    this.settings.firmware_name = name;
+                    applied.push(format!("固件={}", this.settings.firmware_name));
+                }
+                if let Some(f1_opt) = patch.f1_option_hex {
+                    if let Ok(raw8) = parse_f1_option_hex(&f1_opt) {
+                        let compact: String = raw8.iter().map(|b| format!("{:02X}", b)).collect();
+                        this.settings.isp_f1_option_hex = compact.clone();
+                        this.pending_f1_option_sync = Some(compact.clone());
+                        applied.push(format!("F1选项字节={compact}"));
+                    }
+                }
+                if let Some(f4_opt) = patch.f4_option_hex {
+                    this.settings.isp_f4_option_hex = f4_opt.clone();
+                    applied.push(format!("F4选项字节参考={f4_opt}"));
+                }
+                this.settings.save();
+                if applied.is_empty() {
+                    this.push_flash_log(format!("已读取 {}，但未发现可识别的 FlyMcu 参数。", path.display()));
+                } else {
+                    let summary = format!("已导入 FlyMcu 配置（{}）：{}", path.display(), applied.join("；"));
+                    this.flash_status = "已导入 FlyMcu 配置文件。".into();
+                    this.error = None;
+                    this.push_flash_log(summary);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn reload_program_logs(&mut self, cx: &mut Context<Self>) {
+        self.program_logs = read_program_log_lines(200);
+        cx.notify();
+    }
+
+    pub(crate) fn open_program_log_folder(&mut self, cx: &mut Context<Self>) {
+        let log_path = program_log_path();
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = std::process::Command::new("explorer.exe");
+            if log_path.exists() {
+                cmd.arg(format!("/select,{}", log_path.display()));
+            } else {
+                cmd.arg(log_path.parent().unwrap_or(std::path::Path::new(".")));
+            }
+            let _ = cmd.spawn();
+        }
+        self.flash_status = format!("烧录历史文件：{}", log_path.display());
+        cx.notify();
+    }
+
+    pub(crate) fn request_danger_action(&mut self, action: PendingDangerAction, cx: &mut Context<Self>) {
+        if self.flash_running {
+            return;
+        }
+        self.pending_danger = Some(action);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_danger_action(&mut self, cx: &mut Context<Self>) {
+        self.pending_danger = None;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_danger_action(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.pending_danger.take() else {
+            return;
+        };
+        match action {
+            PendingDangerAction::EraseChip => self.start_stm_isp_erase(cx),
+            PendingDangerAction::UnprotectChip => self.start_stm_isp_unprotect(cx),
+            PendingDangerAction::WriteUnprotect => self.start_stm_isp_write_unprotect(cx),
+            PendingDangerAction::ReadoutProtect => self.start_stm_isp_readout_protect(cx),
+            PendingDangerAction::WriteF1Options(raw8) => {
+                self.begin_isp(
+                    IspOperation::WriteOptionBytesF1 {
+                        options: F1OptionConfig { raw8 },
+                    },
+                    format!("正在写入 STM32F1 选项字节（RDP=0x{:02X}）…", raw8[0]),
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn begin_flash(
         &mut self,
         request: FlashRequest,
         status: impl AsRef<str>,
@@ -1266,11 +1767,16 @@ impl SerialLogApp {
         self.flash_log_snapshot = Arc::new(Vec::new());
         self.error = None;
         self.push_flash_log(status.as_ref());
+        self.active_flash_target = match &request.transport {
+            FlashTransport::Serial { port_name, baud } => format!("WHEELTEC {port_name}@{baud}"),
+            FlashTransport::Tcp { host, port } => format!("WIFI {host}:{port}"),
+        };
+        self.active_flash_detail = request.firmware_path.clone();
         self.flash_cancel = Some(flash::spawn_flash(request, self.flash_tx.clone()));
         cx.notify();
     }
 
-    fn begin_isp(
+    pub(crate) fn begin_isp(
         &mut self,
         operation: IspOperation,
         status: impl AsRef<str>,
@@ -1284,6 +1790,7 @@ impl SerialLogApp {
             self.fail_flash_start("请选择有效的 STM32 烧录串口，必要时先点击“刷新”。", cx);
             return;
         }
+        let is_program = matches!(operation, IspOperation::Program { .. });
         let request = IspRequest {
             port_name,
             baud: self.settings.isp_baud,
@@ -1299,11 +1806,18 @@ impl SerialLogApp {
         self.flash_log_snapshot = Arc::new(Vec::new());
         self.error = None;
         self.push_flash_log(status.as_ref());
+        if is_program {
+            self.active_flash_target = format!("STM32ISP {}@{}", request.port_name, request.baud);
+            self.active_flash_detail = self.settings.firmware_path.clone();
+        } else {
+            self.active_flash_target.clear();
+            self.active_flash_detail.clear();
+        }
         self.flash_cancel = Some(stm_isp::spawn_isp(request, self.flash_tx.clone()));
         cx.notify();
     }
 
-    fn fail_flash_start(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn fail_flash_start(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         let message = message.into();
         self.flash_status = message.clone();
         self.error = Some(message.clone());
@@ -1311,7 +1825,7 @@ impl SerialLogApp {
         cx.notify();
     }
 
-    fn start_wired_flash(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_wired_flash(&mut self, cx: &mut Context<Self>) {
         if self.flash_running {
             return;
         }
@@ -1322,19 +1836,22 @@ impl SerialLogApp {
         }
     }
 
-    fn start_stm_isp_program(&mut self, cx: &mut Context<Self>) {
-        let (firmware_path, _) = match self.validate_firmware() {
+    pub(crate) fn start_stm_isp_program(&mut self, cx: &mut Context<Self>) {
+        let (firmware_path, _) = match self.validate_firmware(false) {
             Ok(firmware) => firmware,
             Err(error) => {
                 self.fail_flash_start(error, cx);
                 return;
             }
         };
+        let f1_options = parse_f1_option_hex(&self.settings.isp_f1_option_hex).ok();
         let operation = IspOperation::Program {
             firmware_path,
             verify: self.settings.isp_verify,
             run_after: self.settings.isp_run_after,
             write_default_options_f1: self.settings.isp_write_default_options,
+            f1_options,
+            reload_note: self.settings.isp_reload_before_flash,
         };
         self.begin_isp(
             operation,
@@ -1348,23 +1865,60 @@ impl SerialLogApp {
         );
     }
 
-    fn start_stm_isp_chip_info(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_stm_isp_chip_info(&mut self, cx: &mut Context<Self>) {
         self.begin_isp(IspOperation::ChipInfo, "正在读取 STM32 器件信息…", cx);
     }
 
-    fn start_stm_isp_erase(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_stm_isp_run_app(&mut self, cx: &mut Context<Self>) {
+        self.begin_isp(IspOperation::RunApp, "正在发送 GO 0x08000000 运行用户程序…", cx);
+    }
+
+    pub(crate) fn start_stm_isp_read_options(&mut self, cx: &mut Context<Self>) {
+        self.begin_isp(IspOperation::ReadOptionBytes, "正在读取 STM32 选项字节…", cx);
+    }
+
+    pub(crate) fn start_stm_isp_write_f1_options(&mut self, cx: &mut Context<Self>) {
+        let raw_text = self.isp_f1_option_input.read(cx).value().to_string();
+        match parse_f1_option_hex(&raw_text) {
+            Ok(raw8) => {
+                self.settings.isp_f1_option_hex =
+                    raw8.iter().map(|b| format!("{:02X}", b)).collect();
+                self.settings.save();
+                self.request_danger_action(PendingDangerAction::WriteF1Options(raw8), cx);
+            }
+            Err(error) => self.fail_flash_start(error, cx),
+        }
+    }
+
+    pub(crate) fn start_stm_isp_erase(&mut self, cx: &mut Context<Self>) {
         self.begin_isp(IspOperation::EraseChip, "正在执行 STM32 全片擦除…", cx);
     }
 
-    fn start_stm_isp_unprotect(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_stm_isp_unprotect(&mut self, cx: &mut Context<Self>) {
         self.begin_isp(
             IspOperation::UnprotectChip,
-            "正在解除 STM32 读保护，芯片会先全片擦除…",
+            "正在解除 STM32 读保护（0x92），芯片会先全片擦除…",
             cx,
         );
     }
 
-    fn start_stm_isp_read_flash(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_stm_isp_write_unprotect(&mut self, cx: &mut Context<Self>) {
+        self.begin_isp(
+            IspOperation::WriteUnprotect,
+            "正在解除 STM32 写保护（0x73）…",
+            cx,
+        );
+    }
+
+    pub(crate) fn start_stm_isp_readout_protect(&mut self, cx: &mut Context<Self>) {
+        self.begin_isp(
+            IspOperation::ReadoutProtect,
+            "正在启用 STM32 读保护（0x82）…",
+            cx,
+        );
+    }
+
+    pub(crate) fn start_stm_isp_read_flash(&mut self, cx: &mut Context<Self>) {
         if self.flash_running {
             return;
         }
@@ -1400,11 +1954,11 @@ impl SerialLogApp {
         .detach();
     }
 
-    fn start_wheeltec_wired_flash(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_wheeltec_wired_flash(&mut self, cx: &mut Context<Self>) {
         if self.flash_running {
             return;
         }
-        let (firmware_path, firmware_name) = match self.validate_firmware() {
+        let (firmware_path, firmware_name) = match self.validate_firmware(true) {
             Ok(firmware) => firmware,
             Err(error) => {
                 self.fail_flash_start(error, cx);
@@ -1437,11 +1991,11 @@ impl SerialLogApp {
         );
     }
 
-    fn start_wireless_flash(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_wireless_flash(&mut self, cx: &mut Context<Self>) {
         if self.flash_running {
             return;
         }
-        let (firmware_path, firmware_name) = match self.validate_firmware() {
+        let (firmware_path, firmware_name) = match self.validate_firmware(true) {
             Ok(firmware) => firmware,
             Err(error) => {
                 self.fail_flash_start(error, cx);
@@ -1510,7 +2064,7 @@ impl SerialLogApp {
         }
     }
 
-    fn stop_flash(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_flash(&mut self, cx: &mut Context<Self>) {
         if let Some(cancel) = &self.flash_cancel {
             cancel.store(true, Ordering::Relaxed);
             self.flash_status = "正在停止烧录，等待传输线程退出…".into();
@@ -1519,7 +2073,7 @@ impl SerialLogApp {
         }
     }
 
-    fn update_rates(&mut self) {
+    pub(crate) fn update_rates(&mut self) {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_sample).as_secs_f64();
         if elapsed < 0.15 {
@@ -1536,7 +2090,7 @@ impl SerialLogApp {
         self.last_sample = now;
     }
 
-    fn maybe_timed_send(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn maybe_timed_send(&mut self, cx: &mut Context<Self>) {
         if !self.timed_send {
             return;
         }
@@ -1551,7 +2105,7 @@ impl SerialLogApp {
         }
     }
 
-    fn append_entries(&mut self, entries: Vec<DisplayEntry>) {
+    pub(crate) fn append_entries(&mut self, entries: Vec<DisplayEntry>) {
         for entry in entries {
             let is_visible = self
                 .compiled_filter
@@ -1579,11 +2133,11 @@ impl SerialLogApp {
         }
     }
 
-    fn refresh_snapshot(&mut self) {
+    pub(crate) fn refresh_snapshot(&mut self) {
         self.visible_snapshot = Arc::new(self.visible.iter().cloned().collect());
     }
 
-    fn recompile_filter(&mut self) {
+    pub(crate) fn recompile_filter(&mut self) {
         match CompiledFilter::compile(
             self.settings.filter_mode,
             &self.settings.filter_pattern,
@@ -1600,7 +2154,7 @@ impl SerialLogApp {
         self.rebuild_visible();
     }
 
-    fn rebuild_visible(&mut self) {
+    pub(crate) fn rebuild_visible(&mut self) {
         self.visible = self
             .history
             .iter()
@@ -1617,7 +2171,7 @@ impl SerialLogApp {
         }
     }
 
-    fn toggle_connection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_connection(&mut self, cx: &mut Context<Self>) {
         if self.active.is_some() || self.opening {
             self.disconnect();
             cx.notify();
@@ -1662,7 +2216,7 @@ impl SerialLogApp {
         cx.notify();
     }
 
-    fn disconnect(&mut self) {
+    pub(crate) fn disconnect(&mut self) {
         if let Some(cancel) = self.pending_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -1677,7 +2231,7 @@ impl SerialLogApp {
         self.status = "串口已关闭，日志已保存。".into();
     }
 
-    fn refresh_ports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_ports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ports = backend::list_ports();
         let mut labels: Vec<String> = self.ports.iter().map(|port| port.label.clone()).collect();
         if labels.is_empty() {
@@ -1731,7 +2285,7 @@ impl SerialLogApp {
         cx.notify();
     }
 
-    fn send_current(&mut self, timed: bool, cx: &mut Context<Self>) {
+    pub(crate) fn send_current(&mut self, timed: bool, cx: &mut Context<Self>) {
         let Some(control) = self.active.as_ref().map(|active| active.control.clone()) else {
             if timed {
                 self.timed_send = false;
@@ -1769,7 +2323,7 @@ impl SerialLogApp {
         }
     }
 
-    fn clear_display(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_display(&mut self, cx: &mut Context<Self>) {
         self.history.clear();
         self.visible.clear();
         self.refresh_snapshot();
@@ -1777,7 +2331,7 @@ impl SerialLogApp {
         cx.notify();
     }
 
-    fn copy_visible(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn copy_visible(&mut self, cx: &mut Context<Self>) {
         let text = self
             .visible
             .iter()
@@ -1793,7 +2347,7 @@ impl SerialLogApp {
         cx.notify();
     }
 
-    fn choose_export_dir(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_export_dir(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let directory = std::path::PathBuf::from(&self.settings.export_dir);
         cx.spawn(async move |this, cx| {
             let Some(handle) = rfd::AsyncFileDialog::new()
@@ -1814,11 +2368,11 @@ impl SerialLogApp {
         .detach();
     }
 
-    fn open_log_folder(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_log_folder(&mut self, cx: &mut Context<Self>) {
         let path = self.last_info.as_ref().map(|info| info.log_path.clone());
         let mut command = std::process::Command::new("explorer.exe");
         if let Some(path) = path.filter(|path| std::path::Path::new(path).exists()) {
-            command.arg(format!("/select,\"{}\"", path));
+            command.arg(format!("/select,{}", path));
         } else {
             command.arg(&self.settings.export_dir);
         }
@@ -1826,11 +2380,11 @@ impl SerialLogApp {
         cx.notify();
     }
 
-    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.dark_theme = !self.settings.dark_theme;
-        self.settings.save();
+    pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next_dark = !cx.theme().mode.is_dark();
+        self.settings.dark_theme = next_dark;
         Theme::change(
-            if self.settings.dark_theme {
+            if next_dark {
                 ThemeMode::Dark
             } else {
                 ThemeMode::Light
@@ -1839,1687 +2393,30 @@ impl SerialLogApp {
             cx,
         );
         apply_brand_theme(cx);
+        window.refresh();
         cx.notify();
-    }
-
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        TitleBar::new().child(
-            h_flex()
-                .w_full()
-                .h_full()
-                .items_center()
-                .gap_2()
-                .pr(px(6.))
-                .child(
-                    div()
-                        .size(px(20.))
-                        .rounded(px(5.))
-                        .bg(cx.theme().blue)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .text_size(px(9.5))
-                                .font_semibold()
-                                .text_color(gpui_kit::rgb(0xffffff))
-                                .child("SL"),
-                        ),
-                )
-                .child(div().text_sm().font_semibold().child("SerialLog Studio"))
-                .child(div().flex_1())
-                .when(self.page == Page::Debug, |this| {
-                    this.child(
-                        div().w(px(360.)).min_w(px(220.)).child(
-                            Input::new(&self.filter_input)
-                                .small()
-                                .w_full()
-                                .cleanable(true),
-                        ),
-                    )
-                    .child(div().flex_1())
-                })
-                .child(
-                    Button::new("theme-toggle")
-                        .ghost()
-                        .small()
-                        .icon(if self.settings.dark_theme {
-                            IconName::Sun
-                        } else {
-                            IconName::Moon
-                        })
-                        .tooltip("切换浅色 / 深色主题")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_theme(window, cx);
-                        })),
-                ),
-        )
-    }
-
-    fn render_error_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let message = self.error.clone().unwrap_or_default();
-        h_flex()
-            .mx_4()
-            .mt_2()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .items_start()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(cx.theme().danger.opacity(0.35))
-            .bg(cx.theme().danger.opacity(0.08))
-            .text_color(cx.theme().danger)
-            .child(Icon::new(IconName::TriangleAlert).small().mt(px(2.)))
-            .child(div().flex_1().text_xs().child(message))
-            .child(
-                Button::new("dismiss-error")
-                    .ghost()
-                    .small()
-                    .icon(IconName::X)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    })),
-            )
-    }
-
-    fn render_log_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let entries = self.visible_snapshot.clone();
-        let count = entries.len();
-        let fg = cx.theme().foreground;
-        let muted = cx.theme().muted_foreground;
-        let list = if count == 0 {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    v_flex()
-                        .items_center()
-                        .gap_2()
-                        .text_color(muted)
-                        .child(Icon::new(IconName::Terminal).size(px(30.)))
-                        .child(div().text_sm().child("等待串口数据，或调整筛选条件")),
-                )
-                .into_any_element()
-        } else {
-            uniform_list("receive-log-lines", count, move |range, _, _| {
-                range
-                    .filter_map(|index| {
-                        let entry = entries.get(index)?;
-                        let timestamp = entry.timestamp.clone();
-                        let message = entry.message.clone();
-                        Some(
-                            h_flex()
-                                .h(px(22.))
-                                .w_full()
-                                .px_2()
-                                .items_center()
-                                .gap_2()
-                                .font_family("Cascadia Mono")
-                                .text_xs()
-                                .child(div().flex_shrink_0().text_color(muted).child(timestamp))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(fg)
-                                        .child(message),
-                                ),
-                        )
-                    })
-                    .collect::<Vec<_>>()
+        let snapshot = self.settings.clone();
+        cx.background_executor()
+            .spawn(async move {
+                snapshot.save();
             })
-            .track_scroll(&self.log_scroll)
-            .size_full()
-            .into_any_element()
-        };
-
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .gap_2()
-            .p_3()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .gap_0()
-                            .child(div().text_base().font_semibold().child("接收日志"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child("每行自动时间戳 · 空闲自动断行 · 筛选只影响显示"),
-                            ),
-                    )
-                    .child(div().flex_1())
-                    .when(self.filter_error.is_none(), |this| {
-                        this.child(div().text_xs().text_color(muted).child(format!(
-                            "显示 {} / {} 条",
-                            self.visible.len(),
-                            self.history.len()
-                        )))
-                    })
-                    .when_some(self.filter_error.clone(), |this, error| {
-                        this.child(div().text_xs().text_color(cx.theme().danger).child(error))
-                    })
-                    .child(
-                        Button::new("copy-visible")
-                            .outline()
-                            .small()
-                            .icon(IconName::Copy)
-                            .label("复制")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.copy_visible(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("clear-log")
-                            .outline()
-                            .small()
-                            .icon(IconName::Eraser)
-                            .label("清空显示")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clear_display(cx);
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div().w(px(128.)).child(
-                            Select::new(&self.filter_mode_select)
-                                .w_full()
-                                .placeholder("筛选模式"),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("筛选内容在顶部标题栏输入"),
-                    )
-                    .child(
-                        Checkbox::new("filter-case")
-                            .label("区分大小写")
-                            .checked(self.filter_case_sensitive)
-                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                this.filter_case_sensitive = *checked;
-                                this.settings.filter_case_sensitive = *checked;
-                                this.settings.save();
-                                this.recompile_filter();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("clear-filter")
-                            .ghost()
-                            .small()
-                            .label("清除筛选")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.settings.filter_pattern.clear();
-                                this.settings.save();
-                                this.filter_input.update(cx, |state, cx| {
-                                    state.set_value("", window, cx);
-                                });
-                                this.recompile_filter();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().muted.opacity(0.28))
-                    .overflow_hidden()
-                    .child(list),
-            )
+            .detach();
     }
 
-    fn render_send_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let active = self.active.is_some();
-        let timed_status = if self.timed_send {
-            format!("定时发送：每 {} ms", self.settings.send_interval_ms)
-        } else {
-            "定时发送：关闭".into()
-        };
-
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_base().font_semibold().child("数据发送"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("支持文本 / HEX / 定时发送"),
-                    )
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(muted).child(timed_status)),
-            )
-            .child(Textarea::new(&self.send_input).h(px(96.)).w_full())
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Checkbox::new("timed-send")
-                            .label("定时发送")
-                            .checked(self.timed_send)
-                            .disabled(!active)
-                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                if !*checked {
-                                    this.timed_send = false;
-                                } else if this.active.is_none() {
-                                    this.error = Some("请先打开串口再启用定时发送。".into());
-                                    this.timed_send = false;
-                                } else {
-                                    let input = this.send_input.read(cx).value().to_string();
-                                    match backend::build_send_payload(
-                                        &input,
-                                        this.settings.encoding,
-                                        this.send_hex,
-                                        this.settings.send_newline,
-                                    ) {
-                                        Ok(_) => {
-                                            this.timed_send = true;
-                                            this.last_timed_send = Instant::now();
-                                            this.error = None;
-                                        }
-                                        Err(error) => {
-                                            this.timed_send = false;
-                                            this.error = Some(error);
-                                        }
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().text_xs().text_color(muted).child("间隔(ms)"))
-                    .child(
-                        div()
-                            .w(px(84.))
-                            .child(Input::new(&self.send_interval_input).w_full()),
-                    )
-                    .child(
-                        Checkbox::new("send-hex")
-                            .label("HEX 发送")
-                            .checked(self.send_hex)
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.send_hex = *checked;
-                                this.settings.send_hex = *checked;
-                                this.settings.save();
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().text_xs().text_color(muted).child("换行"))
-                    .child(
-                        div()
-                            .w(px(138.))
-                            .child(Select::new(&self.newline_select).w_full()),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("clear-send")
-                            .ghost()
-                            .icon(IconName::Broom)
-                            .label("清空发送")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.send_input.update(cx, |state, cx| {
-                                    state.set_value("", window, cx);
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("send-now")
-                            .primary()
-                            .icon(IconName::Send)
-                            .label("发送")
-                            .disabled(!active)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.send_current(false, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-    }
-
-    fn render_config_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let open_label = if self.opening {
-            "正在打开…"
-        } else if self.active.is_some() {
-            "关闭串口"
-        } else {
-            "打开串口"
-        };
-        let open_icon = if self.active.is_some() {
-            IconName::Square
-        } else {
-            IconName::Plug
-        };
-
-        v_flex()
-            .w(px(304.))
-            .h_full()
-            .flex_shrink_0()
-            .gap_3()
-            .p_3()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .overflow_y_scrollbar()
-            .child(
-                h_flex()
-                    .items_center()
-                    .child(div().text_base().font_semibold().child("串口配置"))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("refresh-ports")
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .label("刷新")
-                            .disabled(self.opening || self.active.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.refresh_ports(window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field(
-                        "端口",
-                        muted,
-                        Select::new(&self.port_select)
-                            .w_full()
-                            .placeholder("选择串口"),
-                    ))
-                    .child(field(
-                        "波特率",
-                        muted,
-                        Select::new(&self.baud_select).w_full(),
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(field(
-                                "数据位",
-                                muted,
-                                Select::new(&self.data_bits_select).w_full(),
-                            )))
-                            .child(div().flex_1().min_w_0().child(field(
-                                "校验",
-                                muted,
-                                Select::new(&self.parity_select).w_full(),
-                            )))
-                            .child(div().w(px(72.)).child(field(
-                                "停止位",
-                                muted,
-                                Select::new(&self.stop_bits_select).w_full(),
-                            ))),
-                    )
-                    .child(field(
-                        "流控",
-                        muted,
-                        Select::new(&self.flow_select).w_full(),
-                    ))
-                    .child(
-                        if self.opening {
-                            Button::new("cancel-open")
-                                .outline()
-                                .icon(IconName::X)
-                                .label("取消打开")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_connection(cx);
-                                }))
-                                .w_full()
-                        } else if self.active.is_some() {
-                            Button::new("open-close-port")
-                                .outline()
-                                .icon(open_icon)
-                                .label(open_label)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_connection(cx);
-                                }))
-                                .w_full()
-                        } else {
-                            Button::new("open-close-port")
-                                .primary()
-                                .icon(open_icon)
-                                .label(open_label)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_connection(cx);
-                                }))
-                                .w_full()
-                        },
-                    ),
-            )
-            .child(div().h_px().w_full().bg(cx.theme().border))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(muted)
-                            .child("解析与保存"),
-                    )
-                    .child(field(
-                        "字符编码",
-                        muted,
-                        Select::new(&self.encoding_select).w_full(),
-                    ))
-                    .child(field(
-                        "显示模式",
-                        muted,
-                        Select::new(&self.display_select).w_full(),
-                    ))
-                    .child(field(
-                        "空闲断行",
-                        muted,
-                        Select::new(&self.idle_select).w_full(),
-                    ))
-                    .child(
-                        Checkbox::new("save-raw")
-                            .label("同时保存原始数据 (.bin)")
-                            .checked(self.save_raw)
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.save_raw = *checked;
-                                this.settings.save_raw = *checked;
-                                this.settings.save();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Checkbox::new("auto-scroll")
-                            .label("自动滚动到最新日志")
-                            .checked(self.auto_scroll)
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.auto_scroll = *checked;
-                                this.settings.auto_scroll = *checked;
-                                this.settings.save();
-                                if *checked {
-                                    this.log_scroll.scroll_to_bottom();
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(div().h_px().w_full().bg(cx.theme().border))
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(muted)
-                            .child("导出目录"),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(6.))
-                            .bg(cx.theme().muted.opacity(0.5))
-                            .text_xs()
-                            .child(self.settings.export_dir.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("choose-dir")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::FolderOpen)
-                                    .label("选择目录")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.choose_export_dir(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("default-dir")
-                                    .ghost()
-                                    .small()
-                                    .label("默认目录")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.settings.export_dir =
-                                            model::default_export_dir()
-                                                .to_string_lossy()
-                                                .to_string();
-                                        this.settings.save();
-                                        this.status = format!(
-                                            "导出目录已恢复为：{}",
-                                            this.settings.export_dir
-                                        );
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("open-dir")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Folder)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_log_folder(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(8.))
-                    .bg(cx.theme().muted.opacity(0.45))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(Icon::new(IconName::Bluetooth).size(px(13.)))
-                            .child("经典蓝牙 SPP 建议"),
-                    )
-                    .child(
-                        div().text_xs().text_color(muted).child(
-                            "电脑主动连接模块时只选“传出 / Outgoing”COM；模块主动回连才用“传入 / Incoming”。不要同时打开两个端口。",
-                        ),
-                    ),
-            )
-    }
-
-    fn render_nav_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let status_color = if self.flash_running {
-            cx.theme().yellow
-        } else if self.active.is_some() {
-            cx.theme().green
-        } else if self.opening {
-            cx.theme().yellow
-        } else {
-            muted
-        };
-        let status_text = if self.flash_running {
-            "烧录中"
-        } else if self.active.is_some() {
-            "串口已连接"
-        } else if self.opening {
-            "正在连接"
-        } else {
-            "空闲"
-        };
-        let entity = cx.entity();
-        let tabs = TabBar::new("main-navigation")
-            .underline()
-            .selected_index(self.page.index())
-            .on_click(move |index, _, cx| {
-                if let Some(page) = Page::ALL.get(*index).copied() {
-                    entity.update(cx, |this, cx| this.set_page(page, cx));
-                }
-            })
-            .children(
-                Page::ALL
-                    .into_iter()
-                    .map(|page| Tab::new().label(page.label())),
-            );
-
-        h_flex()
-            .h(px(44.))
-            .w_full()
-            .px_4()
-            .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().title_bar)
-            .child(div().h_full().flex().items_center().child(tabs))
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_full()
-                    .bg(cx.theme().muted.opacity(0.55))
-                    .text_xs()
-                    .text_color(muted)
-                    .child(div().size(px(6.)).rounded_full().bg(status_color))
-                    .child(status_text),
-            )
-    }
-
-    fn render_debug_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .size_full()
-            .min_h_0()
-            .items_start()
-            .gap_3()
-            .p_4()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .gap_3()
-                    .child(self.render_log_card(cx))
-                    .child(self.render_send_card(cx)),
-            )
-            .child(self.render_config_card(cx))
-    }
-
-    fn render_firmware_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let path = self.settings.firmware_path.trim();
-        let expected_format = if self.settings.wired_protocol == 1 {
-            "请选择有效的 HEX / BIN / S19 固件"
-        } else {
-            "请选择有效的 STM32 .bin 固件"
-        };
-        let (name, detail, valid) = if path.is_empty() {
-            (
-                "尚未选择固件".to_string(),
-                expected_format.to_string(),
-                false,
-            )
-        } else {
-            match std::fs::metadata(path) {
-                Ok(metadata) if metadata.is_file() => (
-                    self.settings.firmware_name.clone(),
-                    format!("{} · {}", backend::format_bytes(metadata.len()), path),
-                    true,
-                ),
-                Ok(_) => (
-                    self.settings.firmware_name.clone(),
-                    format!("路径不是文件：{}", path),
-                    false,
-                ),
-                Err(_) => (
-                    self.settings.firmware_name.clone(),
-                    format!("文件不存在或无法读取：{}", path),
-                    false,
-                ),
-            }
-        };
-
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(muted)
-                            .child("固件文件"),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("choose-firmware")
-                            .outline()
-                            .small()
-                            .icon(IconName::FolderOpen)
-                            .label("选择固件")
-                            .disabled(self.flash_running)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.choose_firmware(window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(if valid {
-                        cx.theme().border
-                    } else {
-                        cx.theme().warning.opacity(0.45)
-                    })
-                    .bg(cx.theme().muted.opacity(0.35))
-                    .child(div().text_sm().font_medium().truncate().child(name))
-                    .child(div().text_xs().text_color(muted).truncate().child(detail)),
-            )
-            .when(self.settings.wired_protocol == 0, |this| {
-                this.child(field(
-                    "数据分包",
-                    muted,
-                    Select::new(&self.packet_size_select)
-                        .w_full()
-                        .disabled(self.flash_running),
-                ))
-            })
-    }
-
-    fn render_flash_output_card(
-        &self,
-        title: &'static str,
-        subtitle: &'static str,
-        unit: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let percent = self.flash_progress.clamp(0.0, 100.0);
-        let lines = self.flash_log_snapshot.clone();
-        let line_count = lines.len();
-        let list = if line_count == 0 {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    v_flex()
-                        .items_center()
-                        .gap_2()
-                        .text_color(muted)
-                        .child(Icon::new(IconName::Terminal).size(px(30.)))
-                        .child(div().text_sm().child("烧录过程日志会实时显示在这里")),
-                )
-                .into_any_element()
-        } else {
-            uniform_list("flash-log-lines", line_count, move |range, _, _| {
-                range
-                    .filter_map(|index| {
-                        let line = lines.get(index)?.clone();
-                        Some(
-                            h_flex()
-                                .h(px(22.))
-                                .w_full()
-                                .px_2()
-                                .items_center()
-                                .font_family("Cascadia Mono")
-                                .text_xs()
-                                .child(div().flex_1().min_w_0().truncate().child(line)),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .track_scroll(&self.flash_log_scroll)
-            .size_full()
-            .into_any_element()
-        };
-        let packet_text = if self.flash_total_packets > 0 {
-            format!(
-                "{}/{} {}",
-                self.flash_sent_packets, self.flash_total_packets, unit
-            )
-        } else {
-            "尚未开始传输".into()
-        };
-
-        v_flex()
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .min_h_0()
-            .gap_3()
-            .p_3()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .gap_0()
-                            .child(div().text_base().font_semibold().child(title))
-                            .child(div().text_xs().text_color(muted).child(subtitle)),
-                    )
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(muted).child(packet_text))
-                    .child(
-                        Button::new("clear-flash-log")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Broom)
-                            .label("清空日志")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.flash_log.clear();
-                                this.flash_log_snapshot = Arc::new(Vec::new());
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded(px(9.))
-                    .bg(cx.theme().muted.opacity(0.38))
-                    .child(
-                        h_flex()
-                            .items_end()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_size(px(29.))
-                                    .font_semibold()
-                                    .child(format!("{:.0}%", percent)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .pb_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .truncate()
-                                            .child(self.flash_status.clone()),
-                                    )
-                                    .child(
-                                        Progress::new("flash-progress")
-                                            .value(percent)
-                                            .loading(
-                                                self.flash_running && self.flash_total_packets == 0,
-                                            )
-                                            .w_full(),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().muted.opacity(0.25))
-                    .overflow_hidden()
-                    .child(list),
-            )
-    }
-
-    fn render_wired_flash_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.settings.wired_protocol == 1 {
-            return self.render_stm_isp_page(cx);
-        }
-        let muted = cx.theme().muted_foreground;
-        let running = self.flash_running;
-        let controls = if running {
-            Button::new("stop-wired-flash")
-                .danger()
-                .icon(IconName::Square)
-                .label("停止烧录")
-                .disabled(self.flash_cancel.is_none())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.stop_flash(cx);
-                }))
-                .w_full()
-        } else {
-            Button::new("start-wired-flash")
-                .primary()
-                .icon(IconName::Plug)
-                .label("开始有线烧录")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.start_wired_flash(cx);
-                }))
-                .w_full()
-        };
-
-        h_flex()
-            .size_full()
-            .min_h_0()
-            .items_start()
-            .gap_3()
-            .p_4()
-            .child(
-                v_flex()
-                    .w(px(432.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .gap_3()
-                    .p_3()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
-                    .overflow_y_scrollbar()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                v_flex()
-                                    .gap_0()
-                                    .child(div().text_base().font_semibold().child("有线串口烧录"))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child("STM32 IAP · 256000 baud 默认"),
-                                    ),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("refresh-wired-ports")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::RefreshCw)
-                                    .disabled(running)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.refresh_ports(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(field(
-                        "烧录协议",
-                        muted,
-                        Select::new(&self.wired_protocol_select)
-                            .w_full()
-                            .disabled(running),
-                    ))
-                    .child(self.render_firmware_picker(cx))
-                    .child(div().h_px().w_full().bg(cx.theme().border))
-                    .child(field(
-                        "烧录串口",
-                        muted,
-                        Select::new(&self.wired_port_select)
-                            .w_full()
-                            .disabled(running),
-                    ))
-                    .child(field(
-                        "波特率",
-                        muted,
-                        Select::new(&self.wired_baud_select)
-                            .w_full()
-                            .disabled(running),
-                    ))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .p_2()
-                            .rounded(px(8.))
-                            .bg(cx.theme().muted.opacity(0.45))
-                            .text_xs()
-                            .text_color(muted)
-                            .child("UART-TTL 或有线下载器对应的 COM 口")
-                            .child("开始后会发送 reset / boot，并等待 BootLoader 返回 C。"),
-                    )
-                    .child(controls),
-            )
-            .child(self.render_flash_output_card(
-                "有线烧录进度",
-                "WHEELTEC BootLoader · CRC16-XMODEM",
-                "包",
-                cx,
-            ))
-            .into_any_element()
-    }
-
-    fn render_stm_isp_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let running = self.flash_running;
-        let primary_control = if running {
-            Button::new("stop-stm-isp")
-                .danger()
-                .icon(IconName::Square)
-                .label("停止操作")
-                .disabled(self.flash_cancel.is_none())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.stop_flash(cx);
-                }))
-                .w_full()
-        } else {
-            Button::new("start-stm-isp")
-                .primary()
-                .icon(IconName::Plug)
-                .label("开始编程")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.start_wired_flash(cx);
-                }))
-                .w_full()
-        };
-
-        h_flex()
-            .size_full()
-            .min_h_0()
-            .items_start()
-            .gap_3()
-            .p_4()
-            .child(
-                v_flex()
-                    .w(px(432.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .gap_3()
-                    .p_3()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                v_flex()
-                                    .gap_0()
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .child("STM32 系统 BootLoader"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child("FlyMcu V0.2188 核心功能 · USART ISP"),
-                                    ),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("refresh-stm-isp-ports")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::RefreshCw)
-                                    .disabled(running)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.refresh_ports(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .gap_3()
-                            .overflow_y_scrollbar()
-                            .child(field(
-                                "烧录协议",
-                                muted,
-                                Select::new(&self.wired_protocol_select)
-                                    .w_full()
-                                    .disabled(running),
-                            ))
-                            .child(self.render_firmware_picker(cx))
-                            .child(div().h_px().w_full().bg(cx.theme().border))
-                            .child(field(
-                                "DTR / RTS 复位与进 BootLoader 方式",
-                                muted,
-                                Select::new(&self.isp_reset_isp_select)
-                                    .w_full()
-                                    .disabled(running),
-                            ))
-                            .child(field(
-                                "烧录串口",
-                                muted,
-                                Select::new(&self.wired_port_select)
-                                    .w_full()
-                                    .disabled(running),
-                            ))
-                            .child(field(
-                                "波特率",
-                                muted,
-                                Select::new(&self.isp_baud_select)
-                                    .w_full()
-                                    .disabled(running),
-                            ))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_4()
-                                    .child(
-                                        Checkbox::new("isp-verify")
-                                            .label("校验")
-                                            .checked(self.settings.isp_verify)
-                                            .disabled(running)
-                                            .on_change(cx.listener(
-                                                |this, checked: &bool, _, cx| {
-                                                    this.settings.isp_verify = *checked;
-                                                    this.settings.save();
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        Checkbox::new("isp-run-after")
-                                            .label("编程后执行")
-                                            .checked(self.settings.isp_run_after)
-                                            .disabled(running)
-                                            .on_change(cx.listener(
-                                                |this, checked: &bool, _, cx| {
-                                                    this.settings.isp_run_after = *checked;
-                                                    this.settings.save();
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                Checkbox::new("isp-write-options")
-                                    .label("写入 FlyMcu 默认选项字节（STM32F1）")
-                                    .checked(self.settings.isp_write_default_options)
-                                    .disabled(running)
-                                    .on_change(cx.listener(
-                                        |this, checked: &bool, _, cx| {
-                                            this.settings.isp_write_default_options = *checked;
-                                            this.settings.save();
-                                            cx.notify();
-                                        },
-                                    )),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .p_2()
-                                    .rounded(px(8.))
-                                    .bg(cx.theme().muted.opacity(0.45))
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child("8 数据位、偶校验、1 停止位；0x7F 自动同步")
-                                    .child(
-                                        "“高/低复位”表示复位有效电平，“高/低进 ISP”表示进入 BootLoader 的有效电平。",
-                                    )
-                                    .child(
-                                        "STM32F4 检测到读保护时按 V0.2188 流程执行 0x92 恢复并全片擦除。",
-                                    )
-                                    .child(
-                                        "先全片擦除，再按 256 字节写入；F1/F4 系统存储器，默认选项字节 RDP=A5、其余 FF。",
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("isp-chip-info")
-                                    .outline()
-                                    .small()
-                                    .label("读器件")
-                                    .disabled(running)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.start_stm_isp_chip_info(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("isp-erase-chip")
-                                    .outline()
-                                    .small()
-                                    .label("清芯片")
-                                    .disabled(running)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.start_stm_isp_erase(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("isp-unprotect-chip")
-                                    .outline()
-                                    .small()
-                                    .label("解除保护")
-                                    .disabled(running)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.start_stm_isp_unprotect(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("isp-read-flash")
-                                    .outline()
-                                    .small()
-                                    .label("读 FLASH")
-                                    .disabled(running)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.start_stm_isp_read_flash(cx);
-                                    })),
-                            ),
-                    )
-                    .child(primary_control),
-            )
-            .child(self.render_flash_output_card(
-                "STM32 ISP 进度",
-                "FlyMcu V0.2188 核心兼容 · 0x7F 同步 · 8E1",
-                "块",
-                cx,
-            ))
-            .into_any_element()
-    }
-
-    fn render_wireless_flash_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let running = self.flash_running;
-        let bluetooth_mode = self.settings.wireless_mode == 0;
-        let controls = if running {
-            Button::new("stop-wireless-flash")
-                .danger()
-                .icon(IconName::Square)
-                .label("停止烧录")
-                .disabled(self.flash_cancel.is_none())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.stop_flash(cx);
-                }))
-                .w_full()
-        } else {
-            Button::new("start-wireless-flash")
-                .primary()
-                .icon(if bluetooth_mode {
-                    IconName::Bluetooth
-                } else {
-                    IconName::Plug
-                })
-                .label(if bluetooth_mode {
-                    "开始蓝牙 SPP 烧录"
-                } else {
-                    "开始 Wi-Fi 烧录"
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.start_wireless_flash(cx);
-                }))
-                .w_full()
-        };
-
-        let channel_controls = if bluetooth_mode {
-            v_flex()
-                .gap_2()
-                .child(field(
-                    "经典蓝牙 SPP 串口",
-                    muted,
-                    Select::new(&self.wireless_port_select)
-                        .w_full()
-                        .disabled(running),
-                ))
-                .child(field(
-                    "波特率",
-                    muted,
-                    Select::new(&self.wireless_baud_select)
-                        .w_full()
-                        .disabled(running),
-                ))
-                .child(field(
-                    "模块名称（识别用）",
-                    muted,
-                    Input::new(&self.bt_name_input).w_full().disabled(running),
-                ))
-                .child(field(
-                    "模块 MAC（可选）",
-                    muted,
-                    Input::new(&self.bt_mac_input).w_full().disabled(running),
-                ))
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .p_2()
-                        .rounded(px(8.))
-                        .bg(cx.theme().muted.opacity(0.45))
-                        .text_xs()
-                        .text_color(muted)
-                        .child("选择 Windows 已配对 SPP 的传出 / Outgoing COM")
-                        .child("烧录直接复用该 COM，不再另开 RFCOMM；名称和 MAC 仅用于识别。"),
-                )
-                .into_any_element()
-        } else {
-            v_flex()
-                .gap_2()
-                .child(field(
-                    "Wi-Fi 模块地址",
-                    muted,
-                    Input::new(&self.wifi_host_input).w_full().disabled(running),
-                ))
-                .child(field(
-                    "TCP 端口",
-                    muted,
-                    Input::new(&self.wifi_port_input).w_full().disabled(running),
-                ))
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .p_2()
-                        .rounded(px(8.))
-                        .bg(cx.theme().muted.opacity(0.45))
-                        .text_xs()
-                        .text_color(muted)
-                        .child("电脑需先连接到无线模块的 Wi-Fi 网络")
-                        .child("Wi-Fi 建立 TCP 后直接发送 boot，不发送 reset。"),
-                )
-                .into_any_element()
-        };
-
-        h_flex()
-            .size_full()
-            .min_h_0()
-            .items_start()
-            .gap_3()
-            .p_4()
-            .child(
-                v_flex()
-                    .w(px(432.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .gap_3()
-                    .p_3()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                v_flex()
-                                    .gap_0()
-                                    .child(div().text_base().font_semibold().child("无线模块烧录"))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child("经典蓝牙 SPP 或 Wi-Fi TCP"),
-                                    ),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("refresh-wireless-ports")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::RefreshCw)
-                                    .disabled(running)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.refresh_ports(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .gap_3()
-                            .overflow_y_scrollbar()
-                            .child(field(
-                                "无线通道",
-                                muted,
-                                Select::new(&self.wireless_mode_select)
-                                    .w_full()
-                                    .disabled(running),
-                            ))
-                            .child(channel_controls)
-                            .child(div().h_px().w_full().bg(cx.theme().border))
-                            .child(self.render_firmware_picker(cx)),
-                    )
-                    .child(controls),
-            )
-            .child(self.render_flash_output_card(
-                "无线烧录进度",
-                "经典蓝牙 SPP + Wi-Fi TCP · 同一 BootLoader 协议",
-                "包",
-                cx,
-            ))
-    }
-
-    fn render_about_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let feature_card = |title: &'static str, lines: Vec<&'static str>, cx: &Context<Self>| {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .p_3()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().background)
-                .child(div().text_sm().font_semibold().child(title))
-                .children(lines.into_iter().map(|line| {
-                    h_flex()
-                        .items_start()
-                        .gap_2()
-                        .child(
-                            div()
-                                .mt(px(6.))
-                                .size(px(5.))
-                                .rounded_full()
-                                .bg(cx.theme().primary)
-                                .flex_shrink_0(),
-                        )
-                        .child(div().text_xs().text_color(muted).child(line))
-                }))
-        };
-
-        v_flex()
-            .size_full()
-            .min_h_0()
-            .gap_3()
-            .p_4()
-            .overflow_y_scrollbar()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_semibold()
-                            .child("SerialLog Studio 2.0"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(
-                                "Rust + GPUI Kit 构建的串口日志、调试与 STM32 烧录工作台",
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_3()
-                    .child(feature_card(
-                        "串口调试",
-                        vec![
-                            "USB-TTL、UART 与经典蓝牙 SPP COM 口",
-                            "逐行时间戳、空闲断行、文本 / HEX",
-                            "包含、排除与正则筛选，统计和发送",
-                            "定时发送、换行符、导出目录与 RAW",
-                        ],
-                        cx,
-                    ))
-                    .child(feature_card(
-                        "有线烧录",
-                        vec![
-                            "STM32 系统 BootLoader（FlyMcu V0.2188 核心兼容）",
-                            "13 种 DTR/RTS 复位与进 ISP 组合，默认 115200 8E1",
-                            "HEX / BIN / S19、校验、读 FLASH 与 F4 读保护恢复",
-                            "WHEELTEC IAP 128 / 1K / 2K 作为可选协议保留",
-                        ],
-                        cx,
-                    ))
-                    .child(feature_card(
-                        "无线烧录",
-                        vec![
-                            "经典蓝牙 SPP 复用 Windows COM 口",
-                            "Wi-Fi 模式通过可配置 TCP 端点连接",
-                            "异步线程隔离，连接异常不阻塞界面",
-                            "蓝牙通道与 Wi-Fi 通道统一日志",
-                        ],
-                        cx,
-                    )),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .p_3()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .child("兼容性与安全提示"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(
-                                "有线页默认兼容 FlyMcu V0.2188 的 STM32F1/F4 系统 BootLoader 核心流程，并包含新版 F4 读保护恢复逻辑；同时保留 WHEELTEC 有线 / 无线 BootLoader。固件是否适用仍取决于开发板和 BootLoader，请先使用对应板型的官方固件验证。",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(
-                                "程序本身只使用标准 Windows 串口与 TCP 接口；最终发布物为单个 Rust 原生 EXE，不依赖 Python 解释器或额外运行库。",
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(
-                        "窗口导航与页面切换采用 GPUI Kit 的 TabBar、EffectTransition、Select、Progress 等原生组件。",
-                    ),
-            )
-    }
-
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let flash_page = matches!(self.page, Page::WiredFlash | Page::WirelessFlash);
-        let connected = self.active.is_some();
-        let status_color = if self.flash_running {
-            cx.theme().yellow
-        } else if connected {
-            cx.theme().green
-        } else if self.opening {
-            cx.theme().yellow
-        } else {
-            muted
-        };
-        let status_text = if self.flash_running {
-            "正在烧录".to_string()
-        } else if self.opening {
-            "正在打开串口…".to_string()
-        } else if let Some(active) = &self.active {
-            format!("已连接 {}", active.info.port_label)
-        } else {
-            "未连接".to_string()
-        };
-        let log_name = self
-            .last_info
-            .as_ref()
-            .and_then(|info| {
-                std::path::Path::new(&info.log_path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-            })
-            .unwrap_or_else(|| "尚未生成日志".into());
-        let log_summary = if self
-            .last_info
-            .as_ref()
-            .is_some_and(|info| info.raw_path.is_some())
-        {
-            format!("{} + RAW", log_name)
-        } else {
-            log_name
-        };
-        let center_status = if flash_page {
-            self.flash_status.clone()
-        } else {
-            self.status.clone()
-        };
-        let metrics = if flash_page {
-            let (mode_label, unit) =
-                if self.page == Page::WiredFlash && self.settings.wired_protocol == 1 {
-                    ("STM32 ISP", "块")
-                } else {
-                    ("BootLoader", "包")
-                };
-            if self.flash_total_packets > 0 {
-                format!(
-                    "{} · {}/{} {}",
-                    mode_label, self.flash_sent_packets, self.flash_total_packets, unit
-                )
-            } else {
-                format!("{} · 等待操作", mode_label)
-            }
-        } else {
-            format!(
-                "R:{}  {}  S:{}  {}",
-                backend::format_bytes(self.received_bytes),
-                backend::format_rate(self.rx_rate),
-                backend::format_bytes(self.sent_bytes),
-                backend::format_rate(self.tx_rate)
-            )
-        };
-
-        h_flex()
-            .h(px(30.))
-            .px_3()
-            .gap_3()
-            .items_center()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().title_bar)
-            .text_xs()
-            .text_color(muted)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().size(px(7.)).rounded_full().bg(status_color))
-                    .child(status_text),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(center_status))
-            .child(metrics)
-            .when(!flash_page, |this| {
-                this.child(div().max_w(px(260.)).truncate().child(log_summary))
-            })
-    }
 }
 
-impl Render for SerialLogApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Render for PulseUartApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(opt_hex) = self.pending_f1_option_sync.take() {
+            self.isp_f1_option_input.update(cx, |state, cx| {
+                state.set_value(opt_hex, window, cx);
+            });
+        }
+        if let Some(mode) = self.pending_reset_mode_sync.take() {
+            self.isp_reset_isp_select.update(cx, |state, cx| {
+                state.set_selected_index(Some(IndexPath::new(mode as usize)), window, cx);
+            });
+        }
         let mut root = v_flex()
             .size_full()
             .bg(cx.theme().muted)
@@ -3532,7 +2429,7 @@ impl Render for SerialLogApp {
             Page::Debug => self.render_debug_page(cx).into_any_element(),
             Page::WiredFlash => self.render_wired_flash_page(cx).into_any_element(),
             Page::WirelessFlash => self.render_wireless_flash_page(cx).into_any_element(),
-            Page::About => self.render_about_page(cx).into_any_element(),
+            Page::About => self.render_about_page(window, cx).into_any_element(),
         };
         let animated_page = EffectTransition::new(Duration::from_millis(220))
             .slide_y(px(6.), px(0.))
@@ -3554,43 +2451,6 @@ impl Render for SerialLogApp {
     }
 }
 
-fn field(label: &'static str, muted: Hsla, control: impl IntoElement) -> impl IntoElement {
-    v_flex()
-        .gap_1()
-        .min_w_0()
-        .child(div().text_xs().text_color(muted).child(label))
-        .child(control)
-}
-
-fn push_history(history: &mut VecDeque<f64>, value: f64) {
-    if history.len() >= 60 {
-        history.pop_front();
-    }
-    history.push_back(value.max(0.0));
-}
-
-fn ports_present(labels: &[String]) -> bool {
-    !labels.is_empty() && !labels[0].starts_with("未发现串口")
-}
-
-fn apply_brand_theme(cx: &mut App) {
-    let primary: Hsla = gpui_kit::rgb(0x0067c0).into();
-    let hover: Hsla = gpui_kit::rgb(0x005aa7).into();
-    let active: Hsla = gpui_kit::rgb(0x004f93).into();
-    let foreground: Hsla = gpui_kit::rgb(0xffffff).into();
-    Theme::update(cx, |theme| {
-        theme.primary = primary;
-        theme.primary_hover = hover;
-        theme.primary_active = active;
-        theme.primary_foreground = foreground;
-        theme.button_primary = primary;
-        theme.button_primary_hover = hover;
-        theme.button_primary_active = active;
-        theme.button_primary_foreground = foreground;
-        theme.ring = primary;
-    });
-}
-
 fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -3598,22 +2458,22 @@ fn main() {
             gpui_kit::init(cx);
             let mut window_options = TitleBar::window_options();
             if let Some(titlebar) = window_options.titlebar.as_mut() {
-                titlebar.title = Some("SerialLog Studio".into());
+                titlebar.title = Some("PulseUART".into());
             }
             window_options.window_bounds =
                 Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx));
             window_options.window_min_size = Some(size(px(1040.), px(680.)));
             gpui_kit::open_window(window_options, cx, |window, cx| {
-                cx.new(|cx| SerialLogApp::new(window, cx))
+                cx.new(|cx| PulseUartApp::new(window, cx))
             })
             .detach_and_log_err(cx);
         });
 }
 
+
 #[cfg(test)]
 mod tests {
-    use super::{wired_protocol_label_index, wired_protocol_value};
-
+    use super::ui::{validate_firmware_path, wired_protocol_label_index, wired_protocol_value};
     #[test]
     fn flymcu_protocol_setting_and_display_index_are_consistent() {
         assert_eq!(
@@ -3623,5 +2483,11 @@ mod tests {
         assert_eq!(wired_protocol_label_index(1), 0);
         assert_eq!(wired_protocol_value("WHEELTEC BootLoader / IAP"), 0);
         assert_eq!(wired_protocol_label_index(0), 1);
+    }
+
+    #[test]
+    fn wheeltec_firmware_validation_always_rejects_hex_regardless_of_protocol() {
+        let err = validate_firmware_path("demo.hex", "demo.hex", true).unwrap_err();
+        assert!(err.contains(".bin"));
     }
 }

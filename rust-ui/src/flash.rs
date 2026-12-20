@@ -76,6 +76,13 @@ pub enum FlashEvent {
         sent_packets: usize,
         total_packets: usize,
     },
+    OptionBytesRead {
+        family: String,
+        model: String,
+        pid: u16,
+        rdp: u8,
+        bytes: Vec<u8>,
+    },
     Finished {
         success: bool,
         message: String,
@@ -153,6 +160,8 @@ fn run_flash(
     let packet_size = request.packet_size;
     let chunk_size = packet_size.chunk_size();
     let total_packets = data.len().div_ceil(chunk_size);
+    let started = Instant::now();
+    let mut total_retries = 0usize;
     log(
         events,
         format!(
@@ -177,6 +186,7 @@ fn run_flash(
                 Some(ACK) => break,
                 Some(NAK) | Some(PACK_CRC_ERROR) => {
                     retries += 1;
+                    total_retries += 1;
                     if retries > MAX_PACKET_RETRIES {
                         return Err(format!(
                             "第 {} 包连续 {} 次未被 STM32 接收，烧录停止。",
@@ -190,6 +200,7 @@ fn run_flash(
                 Some(code) => return Err(response_message(code)),
                 None => {
                     retries += 1;
+                    total_retries += 1;
                     if retries > 3 {
                         return Err(format!("第 {} 包等待 ACK 超时，烧录停止。", index + 1));
                     }
@@ -221,7 +232,25 @@ fn run_flash(
         sent_packets: total_packets,
         total_packets,
     });
-    let message = format!("烧录成功：{}（{} 字节）。", name, data.len());
+    let elapsed_secs = started.elapsed().as_secs_f32();
+    let message = if total_retries > 0 {
+        let loss_rate = total_retries as f32 / (total_packets + total_retries).max(1) as f32 * 100.0;
+        format!(
+            "烧录成功：{}（{} 字节，耗时 {:.1}s，重传 {} 次，丢包率 {:.1}%）。",
+            name,
+            data.len(),
+            elapsed_secs,
+            total_retries,
+            loss_rate
+        )
+    } else {
+        format!(
+            "烧录成功：{}（{} 字节，耗时 {:.1}s，无丢包）。",
+            name,
+            data.len(),
+            elapsed_secs
+        )
+    };
     log(events, &message);
     Ok(message)
 }
@@ -514,12 +543,15 @@ impl Link {
         let mut byte = [0u8; 1];
         loop {
             let result = match self {
-                Self::Serial(port) => port.read(&mut byte),
-                Self::Tcp(stream) => stream.read(&mut byte),
+                Self::Serial(port) => port.read(&mut byte).map(|n| (n, false)),
+                Self::Tcp(stream) => stream.read(&mut byte).map(|n| (n, true)),
             };
             match result {
-                Ok(0) => {}
-                Ok(_) => return Ok(Some(byte[0])),
+                Ok((0, true)) => {
+                    return Err("Wi-Fi 连接已被对端关闭（EOF）。".into());
+                }
+                Ok((0, false)) => {}
+                Ok((_, _)) => return Ok(Some(byte[0])),
                 Err(error)
                     if matches!(
                         error.kind(),

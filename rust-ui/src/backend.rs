@@ -419,7 +419,7 @@ fn build_log_header(
     raw_file: Option<&str>,
 ) -> String {
     let mut header = String::new();
-    header.push_str("# SerialLog Studio 2.0.0\r\n");
+    header.push_str("# PulseUART 2.0.0\r\n");
     header.push_str(&format!("# Started: {}\r\n", started_iso));
     header.push_str(&format!("# Port: {}\r\n", port_label));
     header.push_str(&format!(

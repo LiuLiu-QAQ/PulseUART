@@ -6188,7 +6188,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "serial-log-studio"
+name = "pulse-uart"
 version = "2.0.0"
 dependencies = [
  "chrono",

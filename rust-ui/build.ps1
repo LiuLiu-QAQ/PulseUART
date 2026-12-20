@@ -40,14 +40,14 @@ try {
     Pop-Location
 }
 
-$builtExe = Join-Path $projectDir "target\x86_64-pc-windows-msvc\release\serial-log-studio.exe"
+$builtExe = Join-Path $projectDir "target\x86_64-pc-windows-msvc\release\pulse-uart.exe"
 if (-not (Test-Path -LiteralPath $builtExe)) {
     throw "Release executable not found: $builtExe"
 }
 
 $distDir = Join-Path $repoDir 'dist'
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-$distExe = Join-Path $distDir 'SerialLogStudio.exe'
+$distExe = Join-Path $distDir 'PulseUART.exe'
 Copy-Item -LiteralPath $builtExe -Destination $distExe -Force
 
 $readme = Join-Path $repoDir 'README.md'
@@ -56,7 +56,7 @@ if (Test-Path -LiteralPath $readme) {
 }
 
 $hash = Get-FileHash -LiteralPath $distExe -Algorithm SHA256
-Set-Content -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt') -Value ("{0} *SerialLogStudio.exe" -f $hash.Hash.ToLowerInvariant()) -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt') -Value ("{0} *PulseUART.exe" -f $hash.Hash.ToLowerInvariant()) -Encoding ASCII
 
 $file = Get-Item -LiteralPath $distExe
 Write-Host ''

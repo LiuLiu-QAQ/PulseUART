@@ -165,6 +165,9 @@ pub struct AppSettings {
     pub isp_verify: bool,
     pub isp_run_after: bool,
     pub isp_write_default_options: bool,
+    pub isp_reload_before_flash: bool,
+    pub isp_f1_option_hex: String,
+    pub isp_f4_option_hex: String,
 }
 
 impl Default for AppSettings {
@@ -207,13 +210,17 @@ impl Default for AppSettings {
             isp_verify: true,
             isp_run_after: false,
             isp_write_default_options: true,
+            isp_reload_before_flash: true,
+            isp_f1_option_hex: "A5FFFFFFFFFFFFFF".into(),
+            isp_f4_option_hex: "AAFFFFFFFFFF".into(),
         }
     }
 }
 
 impl AppSettings {
     pub fn load() -> Self {
-        let path = settings_path();
+        let base = settings_base_dir();
+        let path = resolve_settings_load_path(&base);
         let Ok(text) = fs::read_to_string(&path) else {
             return Self::default();
         };
@@ -237,6 +244,12 @@ impl AppSettings {
         }
         if settings.wifi_host.trim().is_empty() {
             settings.wifi_host = "192.168.4.1".into();
+        }
+        if settings.isp_f1_option_hex.trim().is_empty() {
+            settings.isp_f1_option_hex = "A5FFFFFFFFFFFFFF".into();
+        }
+        if settings.isp_f4_option_hex.trim().is_empty() {
+            settings.isp_f4_option_hex = "AAFFFFFFFFFF".into();
         }
         settings
     }
@@ -263,11 +276,186 @@ pub fn default_export_dir() -> PathBuf {
     executable_dir().join("log")
 }
 
-pub fn settings_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
+fn settings_base_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(executable_dir);
-    base.join("SerialLogStudio").join("settings-v2.json")
+        .unwrap_or_else(executable_dir)
+}
+
+fn resolve_settings_load_path(base: &std::path::Path) -> PathBuf {
+    let current = base.join("PulseUART").join("settings-v2.json");
+    if current.exists() {
+        return current;
+    }
+    let legacy = base.join("SerialLogStudio").join("settings-v2.json");
+    if legacy.exists() {
+        return legacy;
+    }
+    current
+}
+
+pub fn settings_path() -> PathBuf {
+    settings_base_dir().join("PulseUART").join("settings-v2.json")
+}
+
+fn resolve_program_log_path(
+    local_dir: &std::path::Path,
+    fallback_base: &std::path::Path,
+) -> PathBuf {
+    let local = local_dir.join("ProgramLogs.txt");
+    if local.exists() {
+        return local;
+    }
+    let fallback = fallback_base.join("PulseUART").join("ProgramLogs.txt");
+    if fallback.exists() {
+        return fallback;
+    }
+    local
+}
+
+/// Returns the expected path to `ProgramLogs.txt` without creating any file or directory.
+pub fn program_log_path() -> PathBuf {
+    resolve_program_log_path(&executable_dir(), &settings_base_dir())
+}
+
+pub fn append_program_log(success: bool, target: &str, detail: &str) {
+    use std::io::Write;
+    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let tag = if success {
+        "Program Success"
+    } else {
+        "Program Failed"
+    };
+    let line = format!("[{timestamp}:{tag}:{target}] {detail}\r\n");
+
+    let local_path = executable_dir().join("ProgramLogs.txt");
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&local_path)
+    {
+        let _ = file.write_all(line.as_bytes());
+        return;
+    }
+
+    let fallback_dir = settings_base_dir().join("PulseUART");
+    let _ = fs::create_dir_all(&fallback_dir);
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(fallback_dir.join("ProgramLogs.txt"))
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+pub fn read_program_log_lines(max_lines: usize) -> Vec<String> {
+    let path = program_log_path();
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(value) => value.to_string(),
+        Err(_) => encoding_rs::GBK.decode(&bytes).0.to_string(),
+    };
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    if lines.len() > max_lines {
+        let drop_count = lines.len() - max_lines;
+        lines.drain(0..drop_count);
+    }
+    lines.reverse();
+    lines
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlyMcuIniPatch {
+    pub reset_isp_mode: Option<u8>,
+    pub verify: Option<bool>,
+    pub run_after: Option<bool>,
+    pub write_default_options: Option<bool>,
+    pub reload_before_flash: Option<bool>,
+    pub firmware_path: Option<String>,
+    pub f1_option_hex: Option<String>,
+    pub f4_option_hex: Option<String>,
+}
+
+pub fn parse_flymcu_ini(text: &str) -> FlyMcuIniPatch {
+    let mut section = String::new();
+    let mut patch = FlyMcuIniPatch::default();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = rest.trim().to_ascii_lowercase();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match (section.as_str(), key) {
+            ("filesetting", "chkbReloadFile") => {
+                patch.reload_before_flash = parse_ini_bool(value);
+            }
+            ("filesetting", "FileName") => {
+                if !value.is_empty() {
+                    patch.firmware_path = Some(value.to_string());
+                }
+            }
+            ("stmsetting", "cbRtsDtrUsage->ItemIndex") | ("stmsetting", "cbRtsDtrUsage") => {
+                if let Ok(index) = value.parse::<u8>() {
+                    patch.reset_isp_mode = Some(index.min(12));
+                }
+            }
+            ("stmsetting", "cbSTMExecAfterFlash") => {
+                patch.run_after = parse_ini_bool(value);
+            }
+            ("stmsetting", "cbVerify") => {
+                patch.verify = parse_ini_bool(value);
+            }
+            ("stmsetting", "cbSTMWriteOption") => {
+                patch.write_default_options = parse_ini_bool(value);
+            }
+            ("stmsetting", "STMOptionBytes") => {
+                let hex: String = value
+                    .chars()
+                    .filter(|ch| ch.is_ascii_hexdigit())
+                    .map(|ch| ch.to_ascii_uppercase())
+                    .collect();
+                if hex.len() == 16 || hex.len() == 32 {
+                    patch.f1_option_hex = Some(hex);
+                }
+            }
+            ("stmsetting", "STM32F2_F4OptionBytes") => {
+                let hex: String = value
+                    .chars()
+                    .filter(|ch| ch.is_ascii_hexdigit())
+                    .map(|ch| ch.to_ascii_uppercase())
+                    .collect();
+                if !hex.is_empty() {
+                    patch.f4_option_hex = Some(hex);
+                }
+            }
+            _ => {}
+        }
+    }
+    patch
+}
+
+fn parse_ini_bool(value: &str) -> Option<bool> {
+    match value {
+        "1" | "true" | "True" | "TRUE" => Some(true),
+        "0" | "false" | "False" | "FALSE" => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +472,9 @@ mod tests {
         object.remove("isp_verify");
         object.remove("isp_run_after");
         object.remove("isp_write_default_options");
+        object.remove("isp_reload_before_flash");
+        object.remove("isp_f1_option_hex");
+        object.remove("isp_f4_option_hex");
 
         let loaded: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(loaded.wired_protocol, 1);
@@ -292,5 +483,90 @@ mod tests {
         assert!(loaded.isp_verify);
         assert!(!loaded.isp_run_after);
         assert!(loaded.isp_write_default_options);
+        assert!(loaded.isp_reload_before_flash);
+        assert_eq!(loaded.isp_f1_option_hex, "A5FFFFFFFFFFFFFF");
+    }
+
+    #[test]
+    fn parses_real_flymcu2188_config_ini() {
+        let sample = "\
+[FileSetting]
+chkbReloadFile=1
+FileName=D:\\STM32\\WHEELTEC.hex
+[STMSetting]
+cbSTMExecAfterFlash=1
+cbVerify=1
+cbRtsDtrUsage->ItemIndex=3
+cbSTMWriteOption=0
+STMOptionBytes=A5FFFFFFFFFFFFFF
+STM32F2_F4OptionBytes=AAFFFFF
+";
+        let patch = parse_flymcu_ini(sample);
+        assert_eq!(patch.reload_before_flash, Some(true));
+        assert_eq!(patch.firmware_path.as_deref(), Some("D:\\STM32\\WHEELTEC.hex"));
+        assert_eq!(patch.run_after, Some(true));
+        assert_eq!(patch.verify, Some(true));
+        assert_eq!(patch.reset_isp_mode, Some(3));
+        assert_eq!(patch.write_default_options, Some(false));
+        assert_eq!(patch.f1_option_hex.as_deref(), Some("A5FFFFFFFFFFFFFF"));
+        assert_eq!(patch.f4_option_hex.as_deref(), Some("AAFFFFF"));
+    }
+
+    #[test]
+    fn settings_load_path_prefers_pulseuart_and_falls_back_to_legacy() {
+        let root = std::env::temp_dir().join(format!(
+            "pulseuart-settings-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let new_path = root.join("PulseUART").join("settings-v2.json");
+        let legacy_path = root.join("SerialLogStudio").join("settings-v2.json");
+
+        assert_eq!(resolve_settings_load_path(&root), new_path);
+
+        fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        fs::write(&legacy_path, "{}").unwrap();
+        assert_eq!(resolve_settings_load_path(&root), legacy_path);
+
+        fs::create_dir_all(new_path.parent().unwrap()).unwrap();
+        fs::write(&new_path, "{}").unwrap();
+        assert_eq!(resolve_settings_load_path(&root), new_path);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn program_log_path_never_creates_files_or_dirs() {
+        let root = std::env::temp_dir().join(format!(
+            "pulseuart-program-log-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let local_dir = root.join("bin");
+        let fallback_base = root.join("localappdata");
+
+        let resolved = resolve_program_log_path(&local_dir, &fallback_base);
+        assert_eq!(resolved, local_dir.join("ProgramLogs.txt"));
+        assert!(!local_dir.exists());
+        assert!(!fallback_base.exists());
+        assert!(!resolved.exists());
+
+        let fallback_log = fallback_base.join("PulseUART").join("ProgramLogs.txt");
+        fs::create_dir_all(fallback_log.parent().unwrap()).unwrap();
+        fs::write(&fallback_log, "ok\n").unwrap();
+        assert_eq!(
+            resolve_program_log_path(&local_dir, &fallback_base),
+            fallback_log
+        );
+
+        let local_log = local_dir.join("ProgramLogs.txt");
+        fs::create_dir_all(&local_dir).unwrap();
+        fs::write(&local_log, "local\n").unwrap();
+        assert_eq!(
+            resolve_program_log_path(&local_dir, &fallback_base),
+            local_log
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

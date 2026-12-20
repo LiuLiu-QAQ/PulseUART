@@ -1,6 +1,6 @@
-# SerialLog Studio 2.0 — 串口调试与 STM32 烧录工作台
+# PulseUART 2.0 — 串口调试与 STM32 烧录工作台
 
-一个面向 STM32、ESP32、Arduino、经典蓝牙 SPP 模块、USB-TTL、ST-Link VCP、USB CDC 等设备的 Windows 串口工作台。v2.0 使用 **Rust + GPUI Kit** 重写窗口与界面，把串口日志采集、筛选、发送、有线烧录和无线烧录整合到四个导航页面中；最终仍发布为单个 `SerialLogStudio.exe`，无需安装。
+一个面向 STM32、ESP32、Arduino、经典蓝牙 SPP 模块、USB-TTL、ST-Link VCP、USB CDC 等设备的 Windows 串口工作台（原名 SerialLog Studio）。v2.0 使用 **Rust + GPUI Kit** 重写窗口与界面，把串口日志采集、筛选、发送、有线烧录和无线烧录整合到四个导航页面中；最终仍发布为单个 `PulseUART.exe`，无需安装。
 
 ## 主要功能
 
@@ -15,15 +15,16 @@
 - 可同时保存原始字节流 `.bin`，不丢任何数据，适合传感器二进制帧、DMA 数据或后续脚本解析。
 - 实时显示筛选：支持关键字包含、关键字排除、正则表达式和区分大小写，可在大量报文中只看某一类数据；磁盘日志始终完整保留。
 - 发送区：支持多行输入、发送/清空、追加无换行/CRLF/LF/CR、可编辑毫秒间隔、定时重复发送以及 HEX 字节发送。
-- 有线烧录：默认兼容 FlyMcu V0.2188 的 STM32F1/F4 系统 BootLoader 核心流程，支持 13 种 DTR/RTS 复位与进 ISP 组合、HEX/BIN/S19、校验、运行、读器件、全片擦除、读 FLASH 和 F4 读保护恢复；同时保留 WHEELTEC BootLoader / STM32 IAP 模式。
+- 有线烧录：默认兼容 FlyMcu V0.2188 的 STM32F1/F2/F4 系统 BootLoader 核心流程，支持 13 种 DTR/RTS 复位与进 ISP 组合、HEX/BIN/S19、校验、运行、读器件、全片擦除、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、`FlyMcu2188Config.ini` 导入、`ProgramLogs.txt` 历史记录与读 FLASH；同时保留 WHEELTEC BootLoader / STM32 IAP 模式。
 - 无线烧录：经典蓝牙 SPP 复用 Windows 已配对设备的 COM 口；Wi‑Fi 模式通过可配置的 TCP 地址和端口连接。两种通道使用同一套 BootLoader 协议。
 - 自定义导出目录；默认目录为 `<程序目录>\log`，文件名示例：`COM5_20261219_183012_345.log`。
 - 采集时实时显示，显示区只保留最近 4000 条，不影响完整日志文件。
+- 关于页面：内嵌作者与协作者名片（首次打开自动展示动态极光效果后平滑收起为简约卡片，悬停按非线性缓动展开，右上角支持直达 GitHub 主页），所有图标、头像与背景资源均打包进单个 EXE。
 - 无需管理员权限，不安装服务或驱动，不进行后台联网，不修改系统启动项。
 
 ## 使用步骤
 
-1. 双击 `SerialLogStudio.exe`。
+1. 双击 `PulseUART.exe`。
 2. 给板子上电并连接 USB-TTL、USB CDC 或蓝牙串口。
 3. 在顶部导航选择 `串口调试`，在“端口”下拉框选择对应 COM 口；没有看到设备时点击“刷新”。
 4. 按板子固件设置波特率，默认 `115200 8N1`、无流控。
@@ -150,7 +151,7 @@ Wi‑Fi 模式不会发送 `reset`，连接 TCP 后直接发送 `boot` 并等待
 文本模式示例：
 
 ```text
-# SerialLog Studio 2.0.0
+# PulseUART 2.0.0
 # Started: 2026-12-19T18:30:12.345+08:00
 # Port: COM5 — USB-SERIAL CH340
 # Serial: 115200 8N1 | Flow: None | Encoding: UTF-8 | Mode: Text
@@ -186,7 +187,7 @@ HEX 模式示例：
 - 勾选原始数据时同时生成同名 `.bin`。
 - 如果同一毫秒内重复打开同一个串口，会自动追加 `_2`、`_3` 等后缀，不覆盖旧日志。
 - 程序不会自动删除历史日志。
-- 串口参数、显示选项、导出目录、烧录通道和固件路径保存在 `%LOCALAPPDATA%\SerialLogStudio\settings-v2.json`，不会写入注册表。
+- 串口参数、显示选项、导出目录、烧录通道和固件路径保存在 `%LOCALAPPDATA%\PulseUART\settings-v2.json`（首次启动若未生成新配置，会自动回退读取旧版 `%LOCALAPPDATA%\SerialLogStudio\settings-v2.json` 并在保存时迁移），不会写入注册表。
 
 ## 支持哪些串口设备
 
@@ -256,7 +257,7 @@ powershell -ExecutionPolicy Bypass -File .\rust-ui\build.ps1
 
 脚本会在 MSVC 环境下执行 Release 构建（静态 CRT、LTO、strip）和 Rust 单元测试，并生成：
 
-- `dist\SerialLogStudio.exe`
+- `dist\PulseUART.exe`
 - `dist\README.md`
 - `dist\SHA256SUMS.txt`
 
@@ -285,12 +286,20 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Clean
 - 嵌入标准版本信息和应用 manifest，没有空白厂商信息或可疑资源；
 - 完整源码、资源文件和构建脚本随项目提供，可自行审计并重新编译。
 
-需要明确的是：**任何未签名的自编译 EXE 都无法保证在所有杀毒引擎下零误报。** 如果用于公司或客户环境，建议使用组织的代码签名证书给 `SerialLogStudio.exe` 做 Authenticode 签名并加时间戳，然后重新分发；不要用加壳或压缩工具“处理”它，那反而更容易触发启发式检测。
+需要明确的是：**任何未签名的自编译 EXE 都无法保证在所有杀毒引擎下零误报。** 如果用于公司或客户环境，建议使用组织的代码签名证书给 `PulseUART.exe` 做 Authenticode 签名并加时间戳，然后重新分发；不要用加壳或压缩工具“处理”它，那反而更容易触发启发式检测。
 
 ## 目录结构
 
 ```text
-rust-ui/              Rust + GPUI Kit 当前版本（多页界面、串口后端、烧录协议、设置和测试）
+rust-ui/              Rust + GPUI Kit 当前版本
+  src/main.rs         应用状态、启动入口、事件轮询与业务动作
+  src/author_cards.rs 作者名片资源、SVG 预处理与非线性缓动曲线
+  src/ui/             模块化界面（chrome / debug_page / flash_page / about_page / helpers）
+  src/backend.rs      串口后台线程、日志、筛选与收发
+  src/model.rs        配置持久化（含旧版 SerialLogStudio 配置自动迁移）、INI 与烧录历史
+  src/flash.rs        WHEELTEC BootLoader / IAP 协议
+  src/stm_isp.rs      STM32 系统 BootLoader ISP（FlyMcu V0.2188 兼容）
+  assets/             应用图标（V4）、头像与作者名片 SVG 源资源（编译期内嵌）
 src/                  旧版原生 Win32/C++ 回退实现
 resources/            图标、manifest、版本资源
 tests/                日志核心与串口辅助函数单元测试

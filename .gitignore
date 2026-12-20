@@ -6,3 +6,5 @@
 *.suo
 *.pdb
 *.ilk
+ProgramLogs.txt
+log/

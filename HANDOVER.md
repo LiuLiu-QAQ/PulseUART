@@ -1,10 +1,10 @@
-# SerialLog Studio 交接文档
+# PulseUART 2.0 交接文档
 
 本文档面向后续接手开发、排障和发版的人，记录需求演进、代码结构、协议逆向结论、已修问题、验证边界和后续注意事项。
 
 ## 1. 项目目标与最终形态
 
-SerialLog Studio 是一个 Windows 桌面串口日志、调试与 STM32 烧录工具，面向 USB-TTL、UART、USB CDC、ST-Link VCP、经典蓝牙 SPP、WHEELTEC 无线模块和 STM32 系统 BootLoader。
+PulseUART（原名 SerialLog Studio）是一个 Windows 桌面串口日志、调试与 STM32 烧录工具，面向 USB-TTL、UART、USB CDC、ST-Link VCP、经典蓝牙 SPP、WHEELTEC 无线模块和 STM32 系统 BootLoader。
 
 最终当前版本是 Rust + GPUI Kit 的四个页面：
 
@@ -16,18 +16,18 @@ SerialLog Studio 是一个 Windows 桌面串口日志、调试与 STM32 烧录�
 当前发布物为单个原生 EXE：
 
 ```text
-dist\SerialLogStudio.exe
+dist\PulseUART.exe
 ```
 
 不需要安装器。根目录还保留旧的原生 Win32/C++ 实现作为历史回退，但当前开发、构建和验证都应以 `rust-ui/` 为准。
 
 ### 当前最终构建快照
 
-- 版本资源：`2.0.0`
-- Release 大小：`15,165,952` 字节
-- SHA-256：`2788D9F415E673F650AC5B8D3A72DEB8F867D66D17E5CEBFBF52AE0B7C44AA94`
-- 单元测试：16 项全部通过
-- Windows Defender 自定义扫描：未发现威胁
+- 版本资源：`2.0.0`（`SUBSYSTEM:WINDOWS`，无控制台窗口）
+- Release 大小：`15,550,464` 字节
+- SHA-256：`8FA6FE2D1799A99F3834C9CF4194420307298D63369D7675C6C2E31B88F8783E`
+- 单元测试：24 项全部通过（含配置自动迁移、`ProgramLogs.txt` 按需懒创建、作者名片 SVG 预处理及非线性缓动曲线校验）
+- 配置路径：`%LOCALAPPDATA%\PulseUART\settings-v2.json`（兼容自动回退读取旧版 `SerialLogStudio\settings-v2.json`）
 
 如果后续修改代码并重新构建，应以新的 `dist\SHA256SUMS.txt` 为准。
 
@@ -84,12 +84,15 @@ Windows 对已配对 SPP 设备可能显示两个 COM 口：
 ```text
 README.md                     用户文档
 HANDOVER.md                   本交接文档
-rust-ui/                      当前 Rust + GPUI Kit 实现
-  src/main.rs                 窗口、页面、状态、事件与界面
+rust-ui/                      当前 Rust + GPUI Kit 实现（包名 pulse-uart）
+  src/main.rs                 应用状态（PulseUartApp）、启动入口、事件轮询与业务动作
+  src/author_cards.rs         作者名片资源、SVG 预处理与非线性缓动曲线
+  src/ui/                     模块化界面（chrome / debug_page / flash_page / about_page / helpers）
   src/backend.rs              串口打开、日志、筛选、收发
-  src/model.rs                设置结构和持久化
+  src/model.rs                设置持久化（含旧版配置迁移）、INI 与 ProgramLogs 历史
   src/flash.rs                WHEELTEC BootLoader / IAP 协议
-  src/stm_isp.rs              STM32 标准 USART ISP（FlyMcu 兼容）
+  src/stm_isp.rs              STM32 标准 USART ISP（FlyMcu V0.2188 兼容）
+  assets/                     V4 图标、作者头像与名片 SVG 源资源（编译期内嵌）
   build.ps1                   MSVC Release 构建、测试、拷贝 dist
   build.rs                    Windows 资源嵌入
   app.rc                      图标和版本资源
