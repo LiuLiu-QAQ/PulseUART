@@ -9,6 +9,9 @@
 <p>
   <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases/latest"><img src="https://img.shields.io/github/v/release/LiuLiu-QAQ/PulseUART?label=Release&color=0067C0&style=flat-square" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/Windows%2010%2F11-x64-0F172A?style=flat-square" alt="Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/STM32-F1%20%2F%20F2%20%2F%20F4-1E40AF?style=flat-square" alt="STM32 F1/F2/F4">
+  <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases/latest"><img src="https://img.shields.io/badge/Single%20EXE-~14.8%20MB-0D9488?style=flat-square" alt="单文件约 14.8 MB"></a>
+  <a href="https://github.com/LiuLiu-QAQ/PulseUART/stargazers"><img src="https://img.shields.io/github/stars/LiuLiu-QAQ/PulseUART?label=Stars&color=D97706&style=flat-square" alt="GitHub Stars"></a>
 </p>
 
 <p>
