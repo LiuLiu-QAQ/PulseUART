@@ -7,11 +7,10 @@
 **轻快、现代、单文件便携的 Windows 串口调试与 STM32 烧录工具**
 
 <p>
-  <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases/latest"><img src="https://img.shields.io/github/v/release/LiuLiu-QAQ/PulseUART?label=Release&color=0067C0&style=flat-square" alt="最新版本"></a>
-  <img src="https://img.shields.io/badge/Windows%2010%2F11-x64-0F172A?style=flat-square" alt="Windows 10/11 x64">
-  <img src="https://img.shields.io/badge/STM32-F1%20%2F%20F2%20%2F%20F4-1E40AF?style=flat-square" alt="STM32 F1/F2/F4">
-  <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases/latest"><img src="https://img.shields.io/badge/Single%20EXE-~14.8%20MB-0D9488?style=flat-square" alt="单文件约 14.8 MB"></a>
-  <a href="https://github.com/LiuLiu-QAQ/PulseUART/stargazers"><img src="https://img.shields.io/github/stars/LiuLiu-QAQ/PulseUART?label=Stars&color=D97706&style=flat-square" alt="GitHub Stars"></a>
+  <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases/latest"><img src="https://img.shields.io/github/v/release/LiuLiu-QAQ/PulseUART?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=2f80ed" alt="最新版本"></a>
+  <img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81-STM32%20F1%20%C2%B7%20F2%20%C2%B7%20F4-2ea44f" alt="支持 STM32 F1 / F2 / F4">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%2F%2011%20(x64)-0078D4" alt="平台 Windows 10 / 11 (x64)">
+  <img src="https://img.shields.io/badge/%E6%9E%84%E5%BB%BA-Rust%20%C2%B7%20GPUI%20Kit-B7410E?logo=rust&logoColor=white" alt="构建 Rust · GPUI Kit">
 </p>
 
 <p>
@@ -67,14 +66,6 @@ PulseUART（原名 SerialLog Studio）使用 **Rust + GPUI Kit（DirectX 11）**
 复用同一套 BootLoader 协议，后台独立线程执行，传输过程中可自由切换页面或停止烧录。
 
 <img src="docs/images/preview-wireless-flash.png" alt="PulseUART 无线烧录界面" width="100%">
-
-### 关于页与动态名片
-自动适配浅色 / 深色主题；首次打开展示动态名片后平滑收起为简约态，悬停按非线性缓动展开，收起后零重绘。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/preview-about-dark.png">
-  <img src="docs/images/preview-about-light.png" alt="PulseUART 关于页与作者名片" width="100%">
-</picture>
 
 ---
 
