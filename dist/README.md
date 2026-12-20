@@ -1,267 +1,270 @@
-# PulseUART 2.0 — 串口调试与 STM32 烧录工作台
+<div align="center">
 
-一个面向 STM32、ESP32、Arduino、经典蓝牙 SPP 模块、USB-TTL、ST-Link VCP、USB CDC 等设备的 Windows 串口工作台（原名 SerialLog Studio）。v2.0 使用 **Rust + GPUI Kit** 重写窗口与界面，把串口日志采集、筛选、发送、有线烧录和无线烧录整合到四个导航页面中；最终仍发布为单个 `PulseUART.exe`，无需安装。
+<img src="rust-ui/assets/pulseuart-icon.svg" alt="PulseUART Icon" width="88" height="88" />
 
-## 主要功能
+# PulseUART 2.0
 
-- 自动枚举本机 COM 口，并显示驱动提供的设备名称，例如 `COM5 — USB-SERIAL CH340`。
-- 支持 5/6/7/8 数据位、None/Odd/Even 校验、1/2 停止位、RTS/CTS 与 XON/XOFF 流控。
-- 使用 GPUI Kit 原生的 `TitleBar`、`TabBar`、`Tab`、`EffectTransition`、`Select`、`Progress` 等组件构建窗口；导航下划线、页面切换淡入上滑和进度条都使用组件真实动效，而不是静态仿画。
-- 四个页面各司其职：`串口调试`、`有线烧录`、`无线烧录`、`关于`。切换页面不会中断后台正在进行的串口接收或烧录。
-- 文本模式按行记录，每行自动加本地时间戳（精确到毫秒），换行统一为 CRLF，方便直接交给 AI 分析。
-- 支持 UTF-8 和 GB18030（兼容 GBK），自动去掉常见 ANSI 终端颜色控制序列，其余不可见控制字符会转成 `\xNN` 文本。
-- 没有换行符的日志（例如命令行提示符、JSON、裸数据）在空闲超过设定时间后自动断行，可选 200/300/500/1000 ms。
-- HEX 模式按 16 字节一行输出偏移、十六进制字节和 ASCII 预览。
-- 可同时保存原始字节流 `.bin`，不丢任何数据，适合传感器二进制帧、DMA 数据或后续脚本解析。
-- 实时显示筛选：支持关键字包含、关键字排除、正则表达式和区分大小写，可在大量报文中只看某一类数据；磁盘日志始终完整保留。
-- 发送区：支持多行输入、发送/清空、追加无换行/CRLF/LF/CR、可编辑毫秒间隔、定时重复发送以及 HEX 字节发送。
-- 有线烧录：默认兼容 FlyMcu V0.2188 的 STM32F1/F2/F4 系统 BootLoader 核心流程，支持 13 种 DTR/RTS 复位与进 ISP 组合、HEX/BIN/S19、校验、运行、读器件、全片擦除、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、`FlyMcu2188Config.ini` 导入、`ProgramLogs.txt` 历史记录与读 FLASH；同时保留 WHEELTEC BootLoader / STM32 IAP 模式。
-- 无线烧录：经典蓝牙 SPP 复用 Windows 已配对设备的 COM 口；Wi‑Fi 模式通过可配置的 TCP 地址和端口连接。两种通道使用同一套 BootLoader 协议。
-- 自定义导出目录；默认目录为 `<程序目录>\log`，文件名示例：`COM5_20261219_183012_345.log`。
-- 采集时实时显示，显示区只保留最近 4000 条，不影响完整日志文件。
-- 关于页面：内嵌作者与协作者名片（首次打开自动展示动态极光效果后平滑收起为简约卡片，悬停按非线性缓动展开，右上角支持直达 GitHub 主页），所有图标、头像与背景资源均打包进单个 EXE。
-- 无需管理员权限，不安装服务或驱动，不进行后台联网，不修改系统启动项。
+**面向 Windows 的现代串口日志、调试与 STM32 烧录工作台**
 
-## 使用步骤
+使用 **Rust + GPUI Kit（DirectX 11）** 原生构建 · 单文件便携运行 · 零安装 · 无后台控制台窗口  
+*原名 SerialLog Studio，支持无缝自动迁移旧版配置*
 
-1. 双击 `PulseUART.exe`。
-2. 给板子上电并连接 USB-TTL、USB CDC 或蓝牙串口。
-3. 在顶部导航选择 `串口调试`，在“端口”下拉框选择对应 COM 口；没有看到设备时点击“刷新”。
-4. 按板子固件设置波特率，默认 `115200 8N1`、无流控。
-5. 在右侧“解析与保存”中选择编码、文本/HEX 模式、空闲断行时间，并按需勾选保存 `.bin`。
-6. 点击“打开串口”。此时程序会立即在导出目录创建日志并开始采集。
-7. 需要下发命令时，在底部发送区输入内容、选择换行方式后点击“发送”；需要周期发送时勾选“定时发送”并填写间隔。
-8. 采集完成后点击“关闭串口”，程序会补写结束时间和接收统计，并停止定时发送。
-9. 点击导出目录旁的文件夹按钮可定位最新日志；底栏会显示连接状态、R/S 字节数和当前日志名。
+<p>
+  <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases/latest">
+    <img src="https://img.shields.io/badge/Release-v2.0.0-0067C0?style=flat-square" alt="Release v2.0.0" />
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0F172A?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Rust-2024%20Edition-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20Kit%20%2F%20DX11-3AA0F3?style=flat-square" alt="GPUI Kit" />
+  <img src="https://img.shields.io/badge/STM32-F1%20%2F%20F2%20%2F%20F4-1E40AF?style=flat-square" alt="STM32" />
+  <img src="https://img.shields.io/badge/Tests-24%20passed-16A34A?style=flat-square" alt="Tests" />
+</p>
 
-“清空显示”只清空窗口中的实时预览，不会删除已经写入磁盘的日志。
+<p>
+  <a href="#-快速开始">快速开始</a> ·
+  <a href="#-界面预览">界面预览</a> ·
+  <a href="#-核心特性">核心特性</a> ·
+  <a href="#-使用指南">使用指南</a> ·
+  <a href="#-常见问题">常见问题</a> ·
+  <a href="#-从源码构建">从源码构建</a> ·
+  <a href="#-作者与致谢">作者与致谢</a>
+</p>
 
-## 只看某一类报文
+</div>
 
-在 `串口调试` 页面顶部标题栏的筛选输入框可以边采集边筛选，也可以对已经收到的窗口缓存重新筛选；日志卡片中的下拉框用于切换匹配模式：
+---
+
+## 🖼 界面预览
+
+> 视觉设计参考 [Argus](https://argustask.com/)，支持浅色 / 深色主题即时切换；内置多页面无中断后台会话。
+
+<p align="center">
+  <img src="docs/images/01-debug.png" alt="PulseUART 串口调试主界面" width="96%" />
+</p>
+
+| 有线烧录（FlyMcu V0.2188 全功能兼容） | 无线烧录（蓝牙 SPP / Wi-Fi TCP） |
+| :---: | :---: |
+| <img src="docs/images/02-wired-flash.png" alt="有线烧录页" width="100%" /> | <img src="docs/images/03-wireless-flash.png" alt="无线烧录页" width="100%" /> |
+
+| 关于与作者名片（浅色模式） | 关于与作者名片（深色模式） |
+| :---: | :---: |
+| <img src="docs/images/04-about.png" alt="关于页浅色模式" width="100%" /> | <img src="docs/images/05-about-dark.png" alt="关于页深色模式" width="100%" /> |
+
+---
+
+## ✨ 核心特性
+
+| 模块 | 能力亮点 |
+| --- | --- |
+| **📡 串口调试** | 自动枚举 COM 口并展示驱动名称（如 `COM5 — USB-SERIAL CH340`）；支持 5/6/7/8 数据位、None/Odd/Even 校验、1/2 停止位、RTS/CTS 与 XON/XOFF 流控；实时 RX/TX 速率与 GPU 波形图 |
+| **🧾 日志与筛选** | 毫秒级本地时间戳、UTF-8 / GB18030(GBK)、ANSI 去色与不可见字符转义、空闲断行（200–1000 ms）、16 字节 HEX 视图、同步保存原始 `.bin`；支持包含 / 排除 / 正则 / 区分大小写实时筛选（磁盘日志始终完整） |
+| **⌨️ 数据发送** | 多行文本 / HEX 发送、可选无换行 / `CRLF` / `LF` / `CR`、定时循环发送（10–3,600,000 ms）、有界队列异步发送防界面阻塞 |
+| **⚡ 有线烧录** | 默认兼容 **FlyMcu V0.2188**（STM32F1/F2/F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、`FlyMcu2188Config.ini` 导入、`ProgramLogs.txt` 按需记录、读 FLASH；同时保留 **WHEELTEC IAP** 模式 |
+| **📶 无线烧录** | 复用 Windows 已配对经典蓝牙 SPP COM 口（避免双连接冲突），或通过可配置 **Wi-Fi TCP** 地址端口直连；独立线程运行，EOF 快速失败，展示耗时、重试次数与丢包率 |
+| **🎨 极致轻量体验** | 单个原生 EXE（约 15 MB），无控制台黑框，空闲内存约 76 MB；内置动态作者名片（首次展示后自动收起为简约卡片，悬停按非线性缓动展开，空闲零重绘）；`ProgramLogs.txt` 与 `log/` 均按需懒创建，启动零多余文件 |
+
+---
+
+## 🚀 快速开始
+
+1. 前往 **[Releases](https://github.com/LiuLiu-QAQ/PulseUART/releases/latest)** 下载 `PulseUART.exe`（可对照 `SHA256SUMS.txt` 校验完整性）。
+2. 双击直接运行——无需安装、无需管理员权限、不依赖 Python / .NET / WebView。
+3. 给开发板上电并连接 USB-TTL、USB CDC、ST-Link VCP 或已配对蓝牙串口。
+4. 在顶部导航选择 **串口调试**，选中 COM 口（默认为 `115200 8N1` 无流控），点击 **打开串口** 即可实时采集并保存日志。
+5. 切换至 **有线烧录** / **无线烧录** / **关于** 页面不会中断后台正在进行的串口接收或烧录任务。
+
+> **提示**：**清空显示** 只清空窗口中的最近 4000 条实时预览，不会删除已经写入磁盘的 `.log` 或 `.bin` 文件。
+
+---
+
+## 📖 使用指南
+
+<details>
+<summary><b>1. 实时筛选（只看某一类报文）</b></summary>
+
+在 `串口调试` 页面顶部标题栏输入框中可以边采集边筛选，也可以对窗口缓存重新筛选；日志卡片中的下拉框用于切换匹配模式：
 
 | 模式 | 用法 | 示例 |
 | --- | --- | --- |
-| 包含关键字 | 报文里出现任意一个关键字就显示；多个关键字用 `\|` 分隔 | `[SENSOR]`、`SENSOR\|TEMP`、`ERR\|WARN` |
-| 排除关键字 | 报文里出现任意一个关键字就隐藏；多个关键字用 `\|` 分隔 | `DEBUG\|HEARTBEAT`、`[WIFI]` |
-| 正则表达式 | 使用 ECMAScript 正则，适合按开头标签、字段和复杂组合筛选 | `^\[(WARN|ERROR)\]`、`temp=\d+`、`^\[BLE\].*err` |
+| 包含关键字 | 出现任意一个关键字就显示；多个关键字用 `\|` 分隔 | `[SENSOR]`、`SENSOR\|TEMP`、`ERR\|WARN` |
+| 排除关键字 | 出现任意一个关键字就隐藏；多个关键字用 `\|` 分隔 | `DEBUG\|HEARTBEAT`、`[WIFI]` |
+| 正则表达式 | 标准正则语法，适合按开头标签、字段和复杂组合筛选 | `^\[(WARN|ERROR)\]`、`temp=\d+`、`^\[BLE\].*err` |
 
-- 勾选“区分大小写”后按原样匹配；默认不区分大小写。
-- 输入后约 250 ms 自动生效；右侧显示“显示 X / Y 条”，`X` 是当前看到的条数，`Y` 是窗口缓存条数。
-- 点击“清除筛选”恢复显示全部缓存；筛选条件会保存到下次启动。
-- 筛选只影响窗口显示，`.log` 和 `.bin` 始终记录全部原始数据，不会因为筛选而漏记。
-- 窗口缓存保留最近 4000 条；更早的数据仍在磁盘日志中。点击“清空显示”会同时清空窗口缓存，磁盘日志不受影响。
-- 在 HEX 模式下，筛选针对“偏移 + 十六进制字节 + ASCII 预览”，例如输入 `7B 22` 可筛选以 `{` 和 `"` 开头的原始报文，输入 `|{"temp"` 可按 ASCII 预览筛选。
+- 默认不区分大小写，可勾选 **区分大小写**；输入后约 250 ms 自动生效，并显示 `显示 X / Y 条`。
+- 筛选**仅影响界面显示**，`.log` 和 `.bin` 始终记录全部原始数据。
+- 窗口缓存保留最近 4000 条；HEX 模式下筛选针对“偏移 + 十六进制字节 + ASCII 预览”。
 
-## 发送命令和数据
+</details>
 
-窗口底部的“发送区”在串口打开后启用“发送”“定时发送”和间隔输入：
+<details>
+<summary><b>2. 发送命令与定时发送</b></summary>
 
-- **发送**：点击“发送”把输入框中的全部内容发送出去；支持多行文本，不会自动清空输入框。
-- **清空发送**：只清空发送输入框，不影响接收日志。
-- **追加换行**：可选 `无`、`CRLF (\r\n)`、`LF (\n)`、`CR (\r)`，默认 `CRLF`。文本内容末尾会自动追加所选换行字节；输入框留空但选择换行时，可以只发送一个换行符。
-- **字符编码**：文本发送跟随上方“编码”选项，UTF-8 对应 UTF-8，GB18030 对应 GB18030/GBK。
-- **HEX 发送**：勾选后把输入解释为十六进制字节，支持 `AA BB 0C`、`AA,BB,0x0C`、`AABB0C` 等写法；非法字符或半字节会提示错误。追加换行同样会作为原始字节 `0D 0A`、`0A` 或 `0D` 发送。
-- **定时发送**：打开串口后勾选“定时发送”，按“间隔(ms)”中的毫秒数重复发送当前输入框内容；间隔可手动输入，范围 `10` 到 `3600000` ms。运行中修改间隔后约 300 ms 按新间隔重新计时；内容变空、HEX 格式错误、间隔无效或串口关闭时会自动停止并取消勾选。
-- 底栏“发送”统计累计成功发送的字节数；发送内容不会写入接收日志 `.log`，日志仍只记录设备返回的数据。
+窗口底部的 **发送区** 在串口打开后启用：
 
-## 有线烧录
+- **发送 / 清空发送**：发送输入框全部内容（支持多行），不会自动清空输入框。
+- **追加换行**：可选 `无`、`CRLF (\r\n)`、`LF (\n)`、`CR (\r)`，默认 `CRLF`。留空也可单独发送换行符。
+- **字符编码**：跟随上方“编码”选项（UTF-8 / GB18030 兼容 GBK）。
+- **HEX 发送**：支持 `AA BB 0C`、`AA,BB,0x0C`、`AABB0C` 等格式，非法字符或半字节会立即提示。
+- **定时发送**：间隔范围 `10` – `3,600,000` ms；运行中修改间隔约 300 ms 自动重新计时。内容为空、HEX 非法或串口关闭时自动停止。
+- 发送内容计入底栏 `S:` 统计，但不会混入接收日志 `.log`。
 
-`有线烧录` 页面顶部提供“烧录协议”选择。默认选择 `STM32 系统 BootLoader（FlyMcu 兼容）`；需要原来的 WHEELTEC 下载方式时切换到 `WHEELTEC BootLoader / IAP`。
+</details>
 
-### STM32 系统 BootLoader（FlyMcu V0.2188 核心兼容）
+<details>
+<summary><b>3. 有线烧录：STM32 系统 BootLoader（FlyMcu V0.2188 兼容）</b></summary>
 
-该模式面向 STM32F1 / F4 芯片自带的 USART 系统存储器 BootLoader，也就是 FlyMcu 在 `STMISP` 页使用的标准串口 ISP 协议。它不要求开发板事先烧有 WHEELTEC APP，只要芯片的 BOOT0/BOOT1 电路和 USB-TTL 能进入系统 BootLoader 即可。
+面向 STM32F1 / F2 / F4 芯片自带 USART 系统存储器 BootLoader（固定 `8E1`），不要求开发板预先烧有 WHEELTEC APP。
 
-1. 点击“选择固件”，支持 Intel HEX、原始 BIN、Motorola S19/SREC。BIN 默认从 `0x08000000` 开始；HEX/S19 使用文件内的地址。
-2. 选择 DTR/RTS 控制方式。列表与原版 FlyMcu 的 13 种组合一致，默认是“DTR 高电平复位，RTS 高电平进 BootLoader”。如果串口驱动不支持控制 RTS/DTR，或板子采用手动 BOOT0 + 复位，可选“不使用 RTS 和 DTR”。
-3. 选择 COM 口和波特率。默认 `115200`，包含 FlyMcu 的 `600 / 1200 / 4800 / 9600 / 14400 / 19200 / 38400 / 57600 / 76800 / 115200 / 128000 / 230400 / 256000 / 460800`。
-4. 按需设置：
-   - **校验**：默认开启。写入后逐块读回并比较，任意字节不同都会报出具体地址和值。
-   - **编程后执行**：写入完成后发送 `GO 0x08000000`，让用户程序立即运行。
-   - **写入 FlyMcu 默认选项字节（STM32F1）**：默认开启，写入 `RDP=A5`、USER/Data/WRP 全 `FF` 以及对应反码，与原版默认设置一致。
-5. 点击“开始编程”。后台线程按以下顺序执行：
-   - 以 `8 数据位、偶校验、1 停止位（8E1）` 打开串口；
-   - 按所选模式控制 RTS/DTR，复位并让 BOOT0 进入系统 BootLoader；
-   - 发送 `0x7F` 自动同步，等待 `ACK（0x79）`；
-   - 读取 BootLoader 版本、芯片 PID、Flash 容量、96-bit UID 和选项字节；
-   - 发送全片擦除命令（F1 用 `0x43`，F4 用 `0x44`）；
-   - 以最多 256 字节一块写入，长度按 4 字节补 `0xFF`；
-   - 逐块读回校验，按需写入 F1 默认选项字节，按需发送 `GO`；
-   - 把 BOOT0 控制线恢复到“从主 Flash 启动”的状态。
-6. 左侧底部还提供与 FlyMcu 对应的独立操作：
-   - **读器件**：显示版本、PID、芯片系列、Flash 容量、UID、选项字节和 RDP 状态。
-   - **清芯片**：执行全片擦除，不下载固件。
-   - **解除保护**：执行 `READOUT_UNPROTECT (0x92)`。该操作会先全片擦除，再解除 STM32F1/F4 的 Level 1 读保护；处于 Level 2（`RDP=0xCC`）的芯片不可解除，程序会给出明确提示。
-   - **读 FLASH**：读取整片主 Flash 并保存为 BIN 文件，过程中实时显示块进度。
+1. **选择固件**：支持 Intel HEX、原始 BIN（默认 `0x08000000`）、Motorola S19/SREC。
+2. **DTR / RTS 控制方式**：完整覆盖原版 FlyMcu 的 13 种复位与进 BootLoader 组合，默认“DTR 高电平复位，RTS 高电平进 BootLoader”；手动进 ISP 可选“不使用 RTS 和 DTR”。
+3. **选择 COM 口与波特率**：默认 `115200`，支持 `600` 至 `460800` 全部常用档位。
+4. **常用功能**：
+   - **基础编程**：校验、编程后执行 `GO 0x08000000`、编程前自动重载固件、导入原版 `FlyMcu2188Config.ini`；
+   - **选项字节**：支持 STM32F1 选项字节读写与默认配置（`RDP=A5` + 反码 + `FF`）；
+   - **保护与恢复**：读器件（版本/PID/容量/96-bit UID/选项字节/RDP）、全片擦除（`0x43`/`0x44`）、解除写保护（`0x73`）、启用读保护（`0x82`）、解除读保护与自动重同步（`0x92`）、读 FLASH 导出 BIN（高危操作均有二次确认提示）；
+   - **烧录历史**：按需记录到 `ProgramLogs.txt`（仅在实际烧录完成后才会创建文件，若程序目录不可写则回退至 `%LOCALAPPDATA%\PulseUART\`）。
 
-协议按 ST AN3155 实现：`GET_VERSION 0x01`、`GET_ID 0x02`、`READ_MEMORY 0x11`、`GO 0x21`、`WRITE_MEMORY 0x31`、`ERASE 0x43`、`EXTENDED_ERASE 0x44`，所有地址和写入数据均带协议规定的 XOR 校验。
+协议严格按 ST AN3155 实现，并已合入 **FlyMcu V0.2188**（2023-04-01）对 F4 选项字节地址 `0x1FFFC000` 及读保护恢复流程的修订。
 
-**V0.2188 修订已合入：** FlyMcu V0.2188 是 V0.188 的更新版（2023-04-01，主要修复 2022 年以后 F4 芯片下载时的保护/锁片问题）。本程序同步采用正确的 F4 选项字节地址 `0x1FFFC000`；读取器件时检查 F4 RDP 状态；如果要编程或清芯片的 F4 处于读保护，会先按新版流程执行 `READOUT_UNPROTECT (0x92)` 恢复并等待芯片完成全片擦除，而不是继续普通擦写。
+> **范围说明**：本工具聚焦 STM32 串口 ISP 核心流程；未包含原版 RamIsp、连续换片、增量序列号、代码反拷贝、STM8/NXP/MSP430 及商业注册模块。F4 选项字节布局与 F1 不同，普通编程/校验/运行不受影响，但自动写入 F1 默认选项字节会被安全跳过。
 
-> **与原版 FlyMcu 的范围差异：** 这里移植的是 STM32 有线烧录核心：读取器件、全片擦除、HEX/BIN/S19 编程、回读校验、编程后运行、F1 默认选项字节、读 FLASH、F4 读保护恢复和 13 种 RTS/DTR 控制。未复制原版的 RamIsp、连续换片烧录、自动增量序列号、代码反拷贝、下载次数、手持编程器、STM8、NXP ISP、MSP430 以及原版商业注册/升级功能。STM32F4 的选项字节布局与 F1 不同，普通 F4 编程/校验/运行不受影响，但自动选项字节写入会被安全跳过。
+</details>
 
-### WHEELTEC BootLoader / STM32 IAP
+<details>
+<summary><b>4. 有线烧录：WHEELTEC BootLoader / STM32 IAP</b></summary>
 
-切换到 `WHEELTEC BootLoader / IAP` 后，仍是原来的下载流程：
+将 `烧录协议` 切换为 `WHEELTEC BootLoader / IAP` 即可使用原流程：
 
-1. 只能选择 `.bin` 固件。
-2. 选择数据分包：默认 `2K（推荐）`，也可选择 `1K` 或 `128 bytes`。
-3. 选择串口和波特率，默认 `256000`。
-4. 点击“开始有线烧录”：程序发送 `reset` 并等待 `0xEE`，发送 `boot` 并等待字符 `C`，发送 133 字节固件头，按包写入并处理 `ACK/NAK/0xAA` 重试，最后用两次 `EOT` 结束。
+1. 仅支持 `.bin` 固件。
+2. 分包大小可选 `2K（推荐）` / `1K` / `128 bytes`，默认波特率 `256000`。
+3. 自动发送 `reset` → 等待 `0xEE` → 发送 `boot` → 等待 `C` → 写入 133 字节固件头 → 分包传输与 `ACK/NAK/0xAA` 重试 → 两次 `EOT` 结束。
 
-`0x55`、`0x66`、`0x77`、`0x88`、`0x99`、`0xAA` 等响应会转换成中文错误提示。
+`0x55` / `0x66` / `0x77` / `0x88` / `0x99` / `0xAA` 等异常响应均已映射为清晰的中文提示。
 
-## 无线烧录
+</details>
 
-`无线烧录` 页面支持两类 WHEELTEC 无线模块：
+<details>
+<summary><b>5. 无线烧录（蓝牙 SPP 与 Wi-Fi TCP）</b></summary>
 
-### 经典蓝牙 SPP
+- **经典蓝牙 SPP**：在 Windows“蓝牙和其他设备 → 更多蓝牙设置 → COM 端口”确认存在传出（Outgoing）COM 口，直接在程序中选择该 COM 口（默认 `256000`），避免 RFCOMM 双连接冲突。
+- **Wi-Fi TCP**：连接到模块热点后填写地址与端口（默认 `192.168.4.1:1`），直接发送 `boot` 握手。网络操作全部在后台线程执行，EOF 或超时快速失败不阻塞界面。
 
-1. 先在 Windows 中完成蓝牙配对，并确认“蓝牙和其他设备 → 更多蓝牙设置 → COM 端口”里存在 SPP 的传出 / Outgoing COM 口。
-2. 在“无线通道”选择 `蓝牙 SPP（COM 口）`。
-3. 选择 Windows 创建的 SPP COM 口和波特率，默认 `256000`。
-4. 选择 `.bin` 固件和分包大小，点击“开始蓝牙 SPP 烧录”。
+> 该模式模拟 WHEELTEC BootLoader 协议，不是 ST-Link / J-Link 通用下载器；请先使用对应板型的官方 `.bin` 固件验证。
 
-蓝牙烧录直接复用 Windows 已建立的 SPP COM 口，不另外创建 RFCOMM socket，因此不会出现“程序自己连接一次、Windows COM 又占用一次”的双连接冲突。模块名称和 MAC 输入框只用于通道识别和记录，真正的数据通道是所选 COM 口。
+</details>
 
-### Wi‑Fi TCP
+<details>
+<summary><b>6. 蓝牙与防卡死设计</b></summary>
 
-1. 让电脑连接到无线模块提供的 Wi‑Fi 网络。
-2. 在“无线通道”选择 `Wi‑Fi（TCP）`。
-3. 填写模块地址和 TCP 端口，默认 `192.168.4.1:1`。
-4. 选择 `.bin` 固件和分包大小，点击“开始 Wi‑Fi 烧录”。
+- 串口打开、连接取消、读取与写入全部与 UI 线程彻底隔离，按 session ID 丢弃过期回调；
+- 发送采用有界 `sync_channel`（上限 8 条或 64 KB），阻塞时友好提示“发送队列已满”；
+- 读超时约 100 ms、写超时约 800 ms，关闭串口或蓝牙断链不会无限卡死；
+- 调试与烧录不能同时占用同一个 COM 口，切换前请先关闭原会话。
 
-Wi‑Fi 模式不会发送 `reset`，连接 TCP 后直接发送 `boot` 并等待 BootLoader 握手。主界面不会因网络连接而阻塞：连接超时、端口不可达和传输错误会出现在烧录日志中，期间仍可切换页面或点击“停止烧录”。
+</details>
 
-> **兼容性说明：** 该功能模拟 WHEELTEC 无线 / 有线烧录上位机的 BootLoader 协议，不是 ST-Link/J-Link 通用下载器。它要求目标板已经烧有匹配的 BootLoader，并且 APP 支持相应的 `reset` / `boot` 指令。请先使用对应开发板的官方 BIN 验证；不要用其他板型的固件盲目烧录。
+<details>
+<summary><b>7. 日志格式与配置路径</b></summary>
 
-## 蓝牙与防卡死
-
-- 经典蓝牙 SPP 只需要打开一个 COM 口：电脑主动连接模块时优先选“传出/Outgoing”，模块主动回连电脑时才选“传入/Incoming”，不要同时打开两个端口。
-- 打开串口在后台线程执行，蓝牙连接慢时窗口仍可响应；接收和发送各自使用独立线程。
-- 发送通过有界队列交给发送线程，界面线程不会等待蓝牙流控或 `WriteFile`；队列上限为 8 条消息或 64 KB，阻塞时提示“发送队列已满”。
-- 串口读取超时约 100 ms，写入超时约 800 ms，关闭串口时会在有限时间内退出读写线程，不会因蓝牙断链无限卡住。
-- 烧录线程与界面线程分离。串口打开失败、TCP 连接超时、BootLoader 不响应或数据包重试都不会在 UI 线程上等待。
-- 蓝牙烧录与串口调试都只使用一个方向正确的 SPP COM 口；调试和烧录不能同时占用同一个 COM 口。切换功能前请先关闭正在使用该端口的会话。
-- 蓝牙经常断线时，关闭其他占用该端口的程序/手机 App，关闭蓝牙适配器的省电选项，并在 Windows“COM 端口”中确认只使用正确的传出或传入端口。
-
-## 日志格式
-
-文本模式示例：
+文本模式 `.log`（UTF-8 with BOM，换行统一为 CRLF）：
 
 ```text
 # PulseUART 2.0.0
-# Started: 2026-12-19T18:30:12.345+08:00
+# Started: 2026-12-20T18:00:00.123+08:00
 # Port: COM5 — USB-SERIAL CH340
 # Serial: 115200 8N1 | Flow: None | Encoding: UTF-8 | Mode: Text
-# Raw capture: COM5_20261219_183012_345.bin
+# Raw capture: COM5_20261220_180000_123.bin
 # Format: [YYYY-MM-DD HH:MM:SS.mmm] message
 # Idle flush: 300 ms (lines without CR/LF)
-[2026-12-19 18:30:12.567] [boot] firmware v1.2.3
-[2026-12-19 18:30:12.568] sensor=ok temperature=24.6
-# Ended: 2026-12-19T18:35:40.123+08:00
+[2026-12-20 18:00:00.456] [boot] firmware v1.2.3
+[2026-12-20 18:00:00.457] sensor=ok temperature=24.6
+# Ended: 2026-12-20T18:05:10.789+08:00
 # Received: 1234 bytes | 56 log entries
 ```
-
-- 每条非空数据行都以 `[YYYY-MM-DD HH:MM:SS.mmm] ` 开头，时间为电脑本地时间。
-- 空行会被跳过，避免纯换行产生无意义时间戳。
-- 行尾的 `\r\n`、单独的 `\n`、单独的 `\r` 都识别为断行。
-- 空闲断行后，下一条数据从新的一行开始，不会和上一条粘在一起。
-- 即使设备持续发送且始终没有换行，单条缓冲达到 64 KB 时也会强制断行，内存不会无限增长。
-- `.log` 是带 UTF-8 BOM 的 UTF-8 文本，Windows 记事本、VS Code 和常见大模型输入都能直接读取。
-- `.bin` 与 `.log` 使用相同的文件名主干，内容是完全未修改的原始字节流。
 
 HEX 模式示例：
 
 ```text
-[2026-12-19 18:30:12.567] 00000000  7B 22 74 65 6D 70 22 3A 32 34 2E 36 7D 0A 00 FF  |{"temp":24.6}...|
+[2026-12-20 18:00:00.456] 00000000  7B 22 74 65 6D 70 22 3A 32 34 2E 36 7D 0A 00 FF  |{"temp":24.6}...|
 ```
 
-## 导出目录与文件命名
+- 默认导出目录：`<程序目录>\log`（仅在点击 **打开串口** 时自动创建），文件命名 `COM<n>_<YYYYMMDD>_<HHMMSS>_<ms>.log`（同毫秒自动追加 `_2`、`_3` 防覆盖）。
+- 配置文件：`%LOCALAPPDATA%\PulseUART\settings-v2.json`（若不存在会自动回退读取旧版 `%LOCALAPPDATA%\SerialLogStudio\settings-v2.json`，下次保存时无损迁移；不写入注册表）。
 
-- 首次运行默认导出到程序所在目录的 `log` 文件夹，程序会自动创建该文件夹。
-- 点击“选择目录…”可切换到任意可写目录；点击“默认目录”可恢复为 `<程序目录>\log`。
-- 每次点击“打开串口”都会生成新文件，命名格式为：
-  `COM<串口号>_<YYYYMMDD>_<HHMMSS>_<毫秒>.log`
-- 勾选原始数据时同时生成同名 `.bin`。
-- 如果同一毫秒内重复打开同一个串口，会自动追加 `_2`、`_3` 等后缀，不覆盖旧日志。
-- 程序不会自动删除历史日志。
-- 串口参数、显示选项、导出目录、烧录通道和固件路径保存在 `%LOCALAPPDATA%\PulseUART\settings-v2.json`（首次启动若未生成新配置，会自动回退读取旧版 `%LOCALAPPDATA%\SerialLogStudio\settings-v2.json` 并在保存时迁移），不会写入注册表。
+</details>
 
-## 支持哪些串口设备
+<details>
+<summary><b>8. 支持的串口设备</b></summary>
 
-只要 Windows 把它识别成标准 COM 口，本程序就可以使用：
+只要 Windows 识别为标准 COM 口即可直接使用：
 
-- CH340、CH343、CP2102、FT232、PL2303 等 USB-TTL；
-- STM32 USB CDC、STM32CubeProgrammer/ST-Link 的虚拟串口；
-- ESP32/ESP8266 的 USB 串口或调试串口；
-- 蓝牙 SPP 串口：先在 Windows 中完成配对，再在“蓝牙和其他设备 → 更多蓝牙设置 → COM 端口”里确认存在传入/传出端口，随后回到本程序点击“刷新”；
-- 传统主板串口、扩展坞串口、部分调试器/下载器的串口通道。
+- CH340 / CH343 / CP2102 / FT232 / PL2303 等 USB-TTL；
+- STM32 USB CDC、ST-Link / STM32CubeProgrammer 虚拟串口；
+- ESP32 / ESP8266 调试串口；
+- 已配对的经典蓝牙 SPP 虚拟串口；
+- 传统主板串口、扩展坞串口及调试器串口通道。
 
-## 常见问题
+</details>
 
-**提示“无法打开 COMx”或“端口被占用”**
+---
 
-关闭其他正在占用该串口的终端、下载器或串口助手。部分 STM32 下载器或调试器会独占端口，需要先断开其串口连接。
+## ❓ 常见问题
 
-**打开串口后板子重启了**
+<details>
+<summary><b>提示“无法打开 COMx”或“端口被占用”</b></summary>
+关闭其他正在占用该串口的终端、下载器或串口助手；部分调试器会独占端口，请先断开其串口连接。
+</details>
 
-很多 STM32 板子的 USB 串口 DTR 电路会在打开端口时复位芯片，这是硬件设计行为。程序没有主动发送复位命令；重启日志正好会被记录。
+<details>
+<summary><b>打开串口后板子重启了</b></summary>
+许多 STM32 开发板的 USB 串口 DTR 电路会在打开端口时触发复位，这是硬件电路行为，重启日志会被完整记录。
+</details>
 
-**蓝牙串口打开很慢或失败**
+<details>
+<summary><b>蓝牙串口打开很慢或失败 / 中文乱码 / 一行数据被拆开</b></summary>
 
-确认蓝牙设备已配对且处于连接状态，并优先尝试 Windows 创建的“传出”COM 口。部分蓝牙模块需要先由主机发起连接，Windows 的虚拟 COM 口才会就绪。
+- **蓝牙连接**：优先选择 Windows 创建的 **传出（Outgoing）** COM 口，并关闭蓝牙适配器省电选项。
+- **中文乱码**：将“编码”切换为 `GB18030（兼容 GBK）` 后重新打开串口。
+- **断行过碎**：将“空闲断行”调大至 `500 ms` 或 `1000 ms`。
+- **`\x00` / `\x1B` 文本**：不可见控制字符会被安全转义；需要原始字节分析请使用 `.bin` 或 HEX 模式。
 
-**中文显示乱码**
+</details>
 
-将“编码”切换为 `GB18030（兼容 GBK）` 后重新打开串口。如果固件输出 UTF-8，则保持 `UTF-8`。
+<details>
+<summary><b>FlyMcu 兼容模式连接超时 / 校验失败 / F4 跳过选项字节</b></summary>
 
-**一行数据被拆成两行**
+- 确认 TX/RX 交叉连接至 PA10/PA9（USART1）、供电稳定（固定 `8E1`）；如自动下载电路反相，可尝试其他 DTR/RTS 组合或手动拉高 BOOT0 复位后选“不使用 RTS 和 DTR”。
+- 写入或校验失败时先检查固件地址（`0x08000000` 起始）、RDP/WRP 保护状态，线长或波特率不稳定可降回 `115200` / `57600`。Level 2（`RDP=0xCC`）不可解除。
+- F4 选项字节布局与 F1 不同，跳过自动写 F1 默认选项字节属于安全保护行为。
 
-固件在该行内部停顿超过了“空闲断行”时间。把它改为 `500 ms` 或 `1000 ms` 后再打开串口即可。
+</details>
 
-**日志里有 `\x00`、`\x1B` 之类的文本**
+<details>
+<summary><b>WHEELTEC / Wi-Fi 烧录握手失败或超时</b></summary>
 
-这是文本模式为了保持日志可读、可分析，对不可见控制字符做的转义；ANSI 颜色序列会被直接移除。需要逐字节分析时请使用 `.bin` 或 HEX 模式。
+确认固件与开发板 BootLoader 匹配且端口未被占用。Wi-Fi 模式最多等待约 5 秒连接超时；超时后界面会自动恢复可操作状态并给出原因。
 
-**FlyMcu 兼容模式连接超时，或收不到 `0x79 ACK`**
+</details>
 
-先确认 USB-TTL 的 TX/RX 已交叉连接到 STM32 的 PA10/PA9（USART1），并且目标芯片已上电。软件固定使用 `8E1`。自动下载电路通常需要默认组合“DTR 高电平复位，RTS 高电平进 BootLoader”；如果电路反相，按硬件原理图选择其他 RTS/DTR 组合，或把 BOOT0 拉到高电平后手动复位，再选择“不使用 RTS 和 DTR”。按 FlyMcu 的做法，先确认原工具能够连接，再比较两者的串口、波特率和 RTS/DTR 选项。
+---
 
-**STM32 ISP 能够识别芯片，但写入或校验失败**
-
-确认固件地址位于该芯片主 Flash 的 `0x08000000` 起始范围内，BIN 不包含被截断的启动地址。检查写保护（WRP）和读保护（RDP）状态；STM32F4 Level 1 可由“解除保护”或编程前的 V0.2188 自动恢复流程处理，该流程会全片擦除。Level 2（`0xCC`）属于不可解除保护，需要更换芯片。USB-TTL 线过长、供电不足或较高波特率不稳定时，先降回 `115200` 或 `57600`。
-
-**STM32F4 勾选了“写入默认选项字节”，日志却提示跳过**
-
-选项字节布局和寄存器含义在 F1 与 F4 上不同。为避免把不兼容的默认值写入 F4，本程序只在 STM32F1 上自动写 FlyMcu 默认的 `A5 + 对应反码 + FF`；F4 的普通程序写入、回读校验、清芯片、读 FLASH 和 `GO` 不受影响。F4 选项字节请使用 STM32CubeProgrammer 等专用工具核对。
-
-**WHEELTEC 模式提示“未收到 STM32 复位成功响应”或“未返回握手字符 C”**
-
-确认选中的是开发板对应的串口、波特率正确、端口没有被串口调试页或其他下载器占用。有线 / 蓝牙模式需要 APP 或 BootLoader 支持 `reset` 和 `boot`；Wi‑Fi 模式只发送 `boot`，并要确认电脑已连接到模块网络且 TCP 地址、端口正确。
-
-**Wi‑Fi 烧录一直转圈或提示连接超时**
-
-先在浏览器或命令行确认电脑能访问模块的 IP 和 TCP 端口。程序在独立线程中连接，最多等待约 5 秒；超时后界面会恢复可操作并显示原因。若模块要求先建立特定无线配置，请先用原厂工具确认网络参数。
-
-## 构建
+## 🛠 从源码构建
 
 ### Rust + GPUI Kit（当前发布版）
 
-需要 Windows 10/11 x64、Rust `stable-x86_64-pc-windows-msvc`、Visual Studio Build Tools（“使用 C++ 的桌面开发”工作负载）。在仓库根目录运行：
+环境要求：Windows 10/11 x64、Rust `stable-x86_64-pc-windows-msvc`、Visual Studio Build Tools（“使用 C++ 的桌面开发”）。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\rust-ui\build.ps1
 ```
 
-脚本会在 MSVC 环境下执行 Release 构建（静态 CRT、LTO、strip）和 Rust 单元测试，并生成：
+脚本会在 MSVC 环境下执行 Release 构建（静态链接、LTO、strip）与全部单元测试，并输出：
 
 - `dist\PulseUART.exe`
 - `dist\README.md`
 - `dist\SHA256SUMS.txt`
 
-只构建 Rust 程序：
+仅运行单元测试：
 
 ```powershell
 cargo +stable-x86_64-pc-windows-msvc test --manifest-path .\rust-ui\Cargo.toml
@@ -269,43 +272,68 @@ cargo +stable-x86_64-pc-windows-msvc test --manifest-path .\rust-ui\Cargo.toml
 
 ### 旧版原生 Win32/C++（保留作回退）
 
-项目仍保留 `src/`、`CMakeLists.txt` 和根目录的 `build.ps1`，需要 CMake、Ninja、MinGW-w64 GCC 和 `windres`：
-
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Clean
 ```
 
-## 降低杀毒软件误报的设计
+---
 
-本程序采用以下方式尽量降低误报概率：
+## 🛡 安全与降低杀软误报说明
 
-- Rust + GPUI Kit 原生桌面实现（DirectX 11 渲染），单个静态链接可执行文件，不依赖 Python、.NET、WebView 或安装器；
-- 不使用 UPX、自解压、运行时释放文件、脚本加载、反射加载或代码混淆；
-- 不申请管理员权限（manifest 为 `asInvoker`），不安装服务、驱动、计划任务或开机启动项；
-- 默认只进行本地串口采集，不包含遥测、自动更新或云上传；只有在用户点击“开始 Wi‑Fi 烧录”时才会向用户填写的 TCP 地址发起连接，采集内容只写入用户选择的本地目录；
-- 嵌入标准版本信息和应用 manifest，没有空白厂商信息或可疑资源；
-- 完整源码、资源文件和构建脚本随项目提供，可自行审计并重新编译。
+- 纯原生 Rust + GPUI Kit（DirectX 11）单文件构建，**无** UPX/加壳、自解压、脚本加载或代码混淆；
+- manifest 为 `asInvoker`，不申请管理员权限，不安装服务/驱动/计划任务/开机自启；
+- 默认完全离线本地运行；仅在用户主动点击 **开始 Wi-Fi 烧录** 时连接用户填写的 TCP 地址；
+- 嵌入标准 PE 版本信息与图标，源码全部公开可审计。
 
-需要明确的是：**任何未签名的自编译 EXE 都无法保证在所有杀毒引擎下零误报。** 如果用于公司或客户环境，建议使用组织的代码签名证书给 `PulseUART.exe` 做 Authenticode 签名并加时间戳，然后重新分发；不要用加壳或压缩工具“处理”它，那反而更容易触发启发式检测。
+> 任何未签名的自编译 EXE 都无法保证在所有杀毒引擎下零误报；如用于企业或客户分发，建议使用组织的代码签名证书进行 Authenticode 签名并添加时间戳。
 
-## 目录结构
+---
+
+## 📂 目录结构
 
 ```text
-rust-ui/              Rust + GPUI Kit 当前版本
-  src/main.rs         应用状态、启动入口、事件轮询与业务动作
-  src/author_cards.rs 作者名片资源、SVG 预处理与非线性缓动曲线
-  src/ui/             模块化界面（chrome / debug_page / flash_page / about_page / helpers）
-  src/backend.rs      串口后台线程、日志、筛选与收发
-  src/model.rs        配置持久化（含旧版 SerialLogStudio 配置自动迁移）、INI 与烧录历史
-  src/flash.rs        WHEELTEC BootLoader / IAP 协议
-  src/stm_isp.rs      STM32 系统 BootLoader ISP（FlyMcu V0.2188 兼容）
-  assets/             应用图标（V4）、头像与作者名片 SVG 源资源（编译期内嵌）
-src/                  旧版原生 Win32/C++ 回退实现
-resources/            图标、manifest、版本资源
-tests/                日志核心与串口辅助函数单元测试
-tools/make_icon.py    生成多分辨率应用图标（仅使用 Python 标准库）
-dist/                 构建后的可执行文件、说明和 SHA-256
-CMakeLists.txt        构建定义
-build.ps1             旧版 C++ 构建脚本
-rust-ui/build.ps1     当前 Rust + GPUI Kit 发布构建脚本
+PulseUART/
+├── rust-ui/                Rust + GPUI Kit 当前主工程（pulse-uart）
+│   ├── src/
+│   │   ├── main.rs         应用状态、启动入口、事件轮询与业务动作
+│   │   ├── author_cards.rs 作者名片资源、SVG 极光/波浪预处理与非线性缓动
+│   │   ├── ui/             模块化界面（chrome / debug_page / flash_page / about_page / helpers）
+│   │   ├── backend.rs      串口后台线程、日志解析、筛选与收发队列
+│   │   ├── model.rs        配置持久化（含旧版迁移）、INI 解析与 ProgramLogs 懒创建
+│   │   ├── flash.rs        WHEELTEC BootLoader / IAP 协议
+│   │   └── stm_isp.rs      STM32 系统 BootLoader ISP（FlyMcu V0.2188 兼容）
+│   ├── assets/             V4 应用图标、头像与自适应浅/深色名片 SVG 源资源
+│   └── build.ps1           Release 构建、测试与 dist 打包脚本
+├── docs/images/            README 实机界面截图
+├── dist/                   发布产物（PulseUART.exe、README.md、SHA256SUMS.txt）
+├── src/                    旧版原生 Win32/C++ 回退实现
+├── tests/                  旧版 C++ 核心单元测试
+├── resources/              旧版资源与 manifest
+└── tools/make_icon.py      多分辨率图标生成脚本
 ```
+
+---
+
+## 👥 作者与致谢
+
+点击名片即可访问对应的 GitHub 主页（自动适配 GitHub 浅色 / 深色主题）：
+
+<p align="center">
+  <a href="https://github.com/LiuLiu-QAQ">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="rust-ui/assets/liuliu-qaq-dark.svg" />
+      <img src="rust-ui/assets/liuliu-qaq-light.svg" alt="LiuLiu-QAQ - 主作者" width="48%" />
+    </picture>
+  </a>
+  &nbsp;
+  <a href="https://github.com/NoxiousKoala1">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="rust-ui/assets/noxiouskoala1-dark.svg" />
+      <img src="rust-ui/assets/noxiouskoala1-light.svg" alt="NoxiousKoala1 - 协作者" width="48%" />
+    </picture>
+  </a>
+</p>
+
+- **[LiuLiu-QAQ](https://github.com/LiuLiu-QAQ)**（主作者）：项目起草 · 架构设计 · 协议集成
+- **[NoxiousKoala1](https://github.com/NoxiousKoala1)**（协作者）：界面优化 · 图标设计 · 协作维护
+- 界面视觉参考 **[Argus](https://argustask.com/)**；底层采用 **Rust** 与 **GPUI Kit**。
