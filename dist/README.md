@@ -179,8 +179,9 @@ PulseUART/
 │   ├── assets/             V4 应用图标、头像与自适应浅/深色名片 SVG
 │   └── build.ps1           Release 构建、测试与 dist 打包脚本
 ├── docs/images/            README 无黑边实机截图
-├── dist/                   发布产物（PulseUART.exe、README.md、SHA256SUMS.txt）
-└── src/ · tests/           旧版原生 Win32/C++ 回退实现
+├── dist/                   发布产物（README.md、LICENSE、THIRD-PARTY-NOTICES.md、SHA256SUMS.txt）
+├── LICENSE                 GNU GPL-3.0 协议文本
+└── THIRD-PARTY-NOTICES.md  第三方依赖许可声明
 ```
 
 </details>
