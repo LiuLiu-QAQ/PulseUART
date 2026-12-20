@@ -125,6 +125,59 @@ impl SendNewline {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TimestampFormat {
+    #[default]
+    DateTime,
+    TimeOnly,
+    Hidden,
+}
+
+impl TimestampFormat {
+    pub const ALL: [Self; 3] = [Self::DateTime, Self::TimeOnly, Self::Hidden];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DateTime => "含日期",
+            Self::TimeOnly => "仅时间",
+            Self::Hidden => "隐藏",
+        }
+    }
+}
+
+pub const LOG_BUFFER_OPTIONS: [usize; 4] = [2000, 4000, 10000, 20000];
+pub const DEFAULT_LOG_BUFFER_LIMIT: usize = 4000;
+
+fn default_log_buffer_limit() -> usize {
+    DEFAULT_LOG_BUFFER_LIMIT
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub const DEBUG_SIDEBAR_W_DEFAULT: f32 = 304.0;
+pub const DEBUG_SIDEBAR_W_MIN: f32 = 240.0;
+pub const DEBUG_SIDEBAR_W_MAX: f32 = 540.0;
+pub const DEBUG_SEND_H_DEFAULT: f32 = 200.0;
+pub const DEBUG_SEND_H_MIN: f32 = 148.0;
+pub const DEBUG_SEND_H_MAX: f32 = 460.0;
+pub const FLASH_SIDEBAR_W_DEFAULT: f32 = 432.0;
+pub const FLASH_SIDEBAR_W_MIN: f32 = 300.0;
+pub const FLASH_SIDEBAR_W_MAX: f32 = 640.0;
+
+fn default_debug_sidebar_w() -> f32 {
+    DEBUG_SIDEBAR_W_DEFAULT
+}
+
+fn default_debug_send_h() -> f32 {
+    DEBUG_SEND_H_DEFAULT
+}
+
+fn default_flash_sidebar_w() -> f32 {
+    FLASH_SIDEBAR_W_DEFAULT
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -180,6 +233,26 @@ pub struct AppSettings {
     pub window_maximized: bool,
     #[serde(default)]
     pub send_history: Vec<String>,
+    #[serde(default)]
+    pub pinned_commands: Vec<String>,
+    #[serde(default = "default_debug_sidebar_w")]
+    pub debug_sidebar_w: f32,
+    #[serde(default = "default_debug_send_h")]
+    pub debug_send_h: f32,
+    #[serde(default = "default_flash_sidebar_w")]
+    pub wired_sidebar_w: f32,
+    #[serde(default = "default_flash_sidebar_w")]
+    pub wireless_sidebar_w: f32,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default = "default_log_buffer_limit")]
+    pub log_buffer_limit: usize,
+    #[serde(default)]
+    pub timestamp_format: TimestampFormat,
+    #[serde(default = "default_true")]
+    pub show_rate_chart_grid: bool,
+    #[serde(default = "default_true")]
+    pub confirm_danger_actions: bool,
 }
 
 impl Default for AppSettings {
@@ -231,6 +304,16 @@ impl Default for AppSettings {
             window_h: None,
             window_maximized: false,
             send_history: Vec::new(),
+            pinned_commands: Vec::new(),
+            debug_sidebar_w: DEBUG_SIDEBAR_W_DEFAULT,
+            debug_send_h: DEBUG_SEND_H_DEFAULT,
+            wired_sidebar_w: FLASH_SIDEBAR_W_DEFAULT,
+            wireless_sidebar_w: FLASH_SIDEBAR_W_DEFAULT,
+            reduced_motion: false,
+            log_buffer_limit: DEFAULT_LOG_BUFFER_LIMIT,
+            timestamp_format: TimestampFormat::DateTime,
+            show_rate_chart_grid: true,
+            confirm_danger_actions: true,
         }
     }
 }
@@ -269,6 +352,19 @@ impl AppSettings {
         if settings.isp_f4_option_hex.trim().is_empty() {
             settings.isp_f4_option_hex = "AAFFFFFFFFFF".into();
         }
+        settings.debug_sidebar_w = settings
+            .debug_sidebar_w
+            .clamp(DEBUG_SIDEBAR_W_MIN, DEBUG_SIDEBAR_W_MAX);
+        settings.debug_send_h = settings
+            .debug_send_h
+            .clamp(DEBUG_SEND_H_MIN, DEBUG_SEND_H_MAX);
+        settings.wired_sidebar_w = settings
+            .wired_sidebar_w
+            .clamp(FLASH_SIDEBAR_W_MIN, FLASH_SIDEBAR_W_MAX);
+        settings.wireless_sidebar_w = settings
+            .wireless_sidebar_w
+            .clamp(FLASH_SIDEBAR_W_MIN, FLASH_SIDEBAR_W_MAX);
+        settings.log_buffer_limit = settings.log_buffer_limit.clamp(1000, 50_000);
         settings
     }
 
@@ -586,5 +682,23 @@ STM32F2_F4OptionBytes=AAFFFFF
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn old_settings_json_gets_safe_v2_2_defaults() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("reduced_motion");
+        object.remove("log_buffer_limit");
+        object.remove("timestamp_format");
+        object.remove("show_rate_chart_grid");
+        object.remove("confirm_danger_actions");
+
+        let loaded: AppSettings = serde_json::from_value(value).unwrap();
+        assert!(!loaded.reduced_motion);
+        assert_eq!(loaded.log_buffer_limit, 4000);
+        assert_eq!(loaded.timestamp_format, TimestampFormat::DateTime);
+        assert!(loaded.show_rate_chart_grid);
+        assert!(loaded.confirm_danger_actions);
     }
 }

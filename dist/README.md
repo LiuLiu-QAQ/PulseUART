@@ -124,7 +124,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 <summary><b>日志格式、配置路径与支持设备</b></summary>
 
 ```text
-# PulseUART 2.1.0
+# PulseUART 2.2.0
 # Started: 2026-12-20T18:00:00.123+08:00
 # Port: COM5 — USB-SERIAL CH340
 # Serial: 115200 8N1 | Flow: None | Encoding: UTF-8 | Mode: Text

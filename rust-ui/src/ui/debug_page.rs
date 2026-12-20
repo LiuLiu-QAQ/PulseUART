@@ -18,10 +18,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::PulseUartApp;
 use crate::backend;
-use crate::model::{self, DisplayMode};
+use crate::model::{self, DisplayMode, TimestampFormat};
 use crate::ui::{build_sparkline_points, classify_serial_line_color, field};
+use crate::{ActiveResize, PulseUartApp};
 
 impl PulseUartApp {
     pub(crate) fn render_log_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -33,7 +33,40 @@ impl PulseUartApp {
         let danger_fg = cx.theme().danger;
         let warning_fg = cx.theme().warning;
         let green_fg = cx.theme().green;
-        let list = if count == 0 {
+        let ts_fmt = self.settings.timestamp_format;
+        let filtered_empty =
+            count == 0 && !self.history.is_empty() && self.compiled_filter.is_some();
+        let list = if filtered_empty {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .text_color(muted)
+                        .child(Icon::new(IconName::Search).size(px(28.)))
+                        .child(div().text_sm().child("没有匹配当前筛选条件的日志"))
+                        .child(
+                            Button::new("empty-clear-filter")
+                                .outline()
+                                .small()
+                                .label("清除筛选条件")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.settings.filter_pattern.clear();
+                                    this.settings.save();
+                                    this.filter_input.update(cx, |state, cx| {
+                                        state.set_value("", window, cx);
+                                    });
+                                    this.recompile_filter();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element()
+        } else if count == 0 {
             div()
                 .size_full()
                 .flex()
@@ -63,6 +96,17 @@ impl PulseUartApp {
                         } else {
                             gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
                         };
+                        let ts_col = match ts_fmt {
+                            TimestampFormat::DateTime => Some((172.0_f32, timestamp)),
+                            TimestampFormat::TimeOnly => {
+                                let short = timestamp
+                                    .split_once(' ')
+                                    .map(|(_, t)| t.to_string())
+                                    .unwrap_or(timestamp);
+                                Some((92.0_f32, short))
+                            }
+                            TimestampFormat::Hidden => None,
+                        };
                         Some(
                             h_flex()
                                 .h(px(23.))
@@ -73,13 +117,15 @@ impl PulseUartApp {
                                 .bg(row_bg)
                                 .font_family("Cascadia Mono")
                                 .text_xs()
-                                .child(
-                                    div()
-                                        .w(px(172.))
-                                        .flex_shrink_0()
-                                        .text_color(muted)
-                                        .child(timestamp),
-                                )
+                                .when_some(ts_col, |row, (w, ts)| {
+                                    row.child(
+                                        div()
+                                            .w(px(w))
+                                            .flex_shrink_0()
+                                            .text_color(muted)
+                                            .child(ts),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex_1()
@@ -99,7 +145,7 @@ impl PulseUartApp {
 
         v_flex()
             .flex_1()
-            .min_h_0()
+            .min_h(px(120.))
             .min_w_0()
             .gap_2()
             .p_3()
@@ -124,7 +170,13 @@ impl PulseUartApp {
                     )
                     .child(div().flex_1())
                     .when(self.filter_error.is_none(), |this| {
-                        this.child(div().text_xs().text_color(muted).child(format!(
+                        let filtering = self.compiled_filter.is_some();
+                        let count_color = if filtering {
+                            cx.theme().primary
+                        } else {
+                            muted
+                        };
+                        this.child(div().text_xs().text_color(count_color).child(format!(
                             "显示 {} / {} 条",
                             self.visible.len(),
                             self.history.len()
@@ -134,11 +186,24 @@ impl PulseUartApp {
                         this.child(div().text_xs().text_color(cx.theme().danger).child(error))
                     })
                     .child(
+                        Button::new("export-visible")
+                            .outline()
+                            .small()
+                            .icon(IconName::FileText)
+                            .label("导出")
+                            .tooltip("导出当前显示日志为 TXT / CSV（Ctrl+S）")
+                            .disabled(self.visible.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.export_visible_logs(cx);
+                            })),
+                    )
+                    .child(
                         Button::new("copy-visible")
                             .outline()
                             .small()
                             .icon(IconName::Copy)
                             .label("复制")
+                            .disabled(self.visible.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.copy_visible(cx);
                             })),
@@ -216,14 +281,33 @@ impl PulseUartApp {
 
     pub(crate) fn render_send_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
         let active = self.active.is_some();
         let timed_status = if self.timed_send {
             format!("定时发送：每 {} ms", self.settings.send_interval_ms)
         } else {
             "定时发送：关闭".into()
         };
+        let send_text = self.send_input.read(cx).value().to_string();
+        let hex_check = if self.send_hex && !send_text.trim().is_empty() {
+            match backend::build_send_payload(
+                &send_text,
+                self.settings.encoding,
+                true,
+                self.settings.send_newline,
+            ) {
+                Ok(bytes) => Some((true, format!("HEX 有效 · {} 字节", bytes.len()))),
+                Err(_) => Some((false, "HEX 格式有误".to_string())),
+            }
+        } else {
+            None
+        };
+        let has_quick_bar =
+            !self.settings.pinned_commands.is_empty() || !self.settings.send_history.is_empty();
 
         v_flex()
+            .h(px(self.settings.debug_send_h))
+            .flex_shrink_0()
             .gap_2()
             .p_3()
             .rounded(px(12.))
@@ -242,45 +326,136 @@ impl PulseUartApp {
                             .child("支持文本 / HEX / 定时发送（Ctrl+Enter 发送）"),
                     )
                     .child(div().flex_1())
+                    .when_some(hex_check, |row, (ok, msg)| {
+                        let color = if ok { cx.theme().green } else { cx.theme().warning };
+                        row.child(
+                            div()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(color.opacity(0.35))
+                                .bg(color.opacity(0.10))
+                                .font_family("Cascadia Mono")
+                                .text_size(px(10.5))
+                                .text_color(color)
+                                .child(msg),
+                        )
+                    })
+                    .child(
+                        Button::new("pin-send-cmd")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Star)
+                            .label("收藏")
+                            .tooltip("将当前输入收藏为快捷指令")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pin_current_command(cx);
+                            })),
+                    )
                     .child(div().text_xs().text_color(muted).child(timed_status)),
             )
-            .when(!self.settings.send_history.is_empty(), |this| {
+            .when(has_quick_bar, |this| {
+                let pinned_items = self.settings.pinned_commands.clone();
                 let history_items: Vec<String> =
-                    self.settings.send_history.iter().take(5).cloned().collect();
+                    self.settings.send_history.iter().take(4).cloned().collect();
+                let chip_preview = |cmd: &str| -> String {
+                    if cmd.chars().count() > 14 {
+                        let head: String = cmd.chars().take(13).collect();
+                        format!("{head}…")
+                    } else {
+                        cmd.replace('\n', "↵")
+                    }
+                };
                 this.child(
                     h_flex()
                         .items_center()
                         .gap_1p5()
                         .overflow_x_hidden()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(10.5))
-                                .text_color(muted)
-                                .child("历史："),
-                        )
-                        .children(history_items.into_iter().enumerate().map(|(idx, cmd)| {
-                            let preview: String = if cmd.chars().count() > 16 {
-                                let head: String = cmd.chars().take(15).collect();
-                                format!("{head}…")
-                            } else {
-                                cmd.replace('\n', "↵")
-                            };
-                            Button::new(("send-history-chip", idx))
-                                .outline()
-                                .small()
-                                .label(preview)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let value = cmd.clone();
-                                    this.send_input.update(cx, |state, cx| {
-                                        state.set_value(value, window, cx);
-                                    });
-                                    cx.notify();
-                                }))
-                        })),
+                        .when(!pinned_items.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.5))
+                                    .text_color(primary)
+                                    .child("收藏："),
+                            )
+                            .children(pinned_items.into_iter().enumerate().map(|(idx, cmd)| {
+                                let preview = chip_preview(&cmd);
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(primary.opacity(0.32))
+                                    .bg(primary.opacity(0.08))
+                                    .child(
+                                        div()
+                                            .id(("pinned-cmd-fill", idx))
+                                            .px_2()
+                                            .py(px(2.))
+                                            .text_size(px(11.))
+                                            .text_color(primary)
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(primary.opacity(0.14)))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let value = cmd.clone();
+                                                this.send_input.update(cx, |state, cx| {
+                                                    state.set_value(value, window, cx);
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child(preview),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("pinned-cmd-del", idx))
+                                            .pr_1p5()
+                                            .pl_0p5()
+                                            .py(px(2.))
+                                            .text_size(px(10.5))
+                                            .text_color(muted)
+                                            .cursor_pointer()
+                                            .hover(move |s| s.text_color(primary))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.unpin_command(idx, cx);
+                                            }))
+                                            .child("×"),
+                                    )
+                            }))
+                        })
+                        .when(!history_items.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.5))
+                                    .text_color(muted)
+                                    .child("历史："),
+                            )
+                            .children(history_items.into_iter().enumerate().map(|(idx, cmd)| {
+                                let preview = chip_preview(&cmd);
+                                Button::new(("send-history-chip", idx))
+                                    .outline()
+                                    .small()
+                                    .label(preview)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let value = cmd.clone();
+                                        this.send_input.update(cx, |state, cx| {
+                                            state.set_value(value, window, cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                            }))
+                        }),
                 )
             })
-            .child(Textarea::new(&self.send_input).h(px(96.)).w_full())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(48.))
+                    .w_full()
+                    .child(Textarea::new(&self.send_input).h_full().w_full()),
+            )
             .child(
                 h_flex()
                     .items_center()
@@ -384,11 +559,12 @@ impl PulseUartApp {
         };
 
         v_flex()
-            .w(px(304.))
+            .w(px(self.settings.debug_sidebar_w))
             .h_full()
             .flex_shrink_0()
             .gap_3()
             .p_3()
+            .pr(px(16.))
             .rounded(px(12.))
             .border_1()
             .border_color(cx.theme().border)
@@ -769,96 +945,162 @@ impl PulseUartApp {
             )
         };
 
+        let dark = cx.theme().mode.is_dark();
+        let show_grid = self.settings.show_rate_chart_grid;
+        let grid_alpha = if dark { 0.16 } else { 0.10 };
+        let tint_alpha = if dark { 0.06 } else { 0.03 };
+        let rx_peak = self.rx_history.iter().copied().fold(0.0_f64, f64::max);
+        let tx_peak = self.tx_history.iter().copied().fold(0.0_f64, f64::max);
+        let render_rate_card = |label: &'static str,
+                                rate: f64,
+                                total: u64,
+                                peak: f64,
+                                accent: Hsla,
+                                chart: AnyElement| {
+            let grid_line = accent.opacity(grid_alpha);
+            let card_tint = accent.opacity(tint_alpha);
+            let baseline = accent.opacity(if dark { 0.55 } else { 0.42 });
+            let text_scrim_bg = card_bg.opacity(if dark { 0.70 } else { 0.68 });
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(74.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(border)
+                .bg(card_bg)
+                .overflow_hidden()
+                // Subtle accent wash matching Windows Task Manager chart canvas
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(9.))
+                        .bg(card_tint),
+                )
+                // Horizontal grid lines (25% / 50% / 75%)
+                .when(show_grid, |this| {
+                    this.children([0.25_f32, 0.50, 0.75].into_iter().map(|frac| {
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(relative(frac))
+                            .h_px()
+                            .bg(grid_line)
+                    }))
+                    // Vertical grid lines (evenly spaced mesh)
+                    .children([0.2_f32, 0.4, 0.6, 0.8].into_iter().map(|frac| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(relative(frac))
+                            .w_px()
+                            .bg(grid_line)
+                    }))
+                })
+                // Full-width live area chart background
+                .when(peak > 0.0, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(62.))
+                            .child(chart),
+                    )
+                })
+                // Crisp bottom baseline (inset to respect rounded card corners)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(6.))
+                        .right(px(6.))
+                        .bottom(px(1.))
+                        .h(px(1.5))
+                        .rounded_full()
+                        .bg(baseline),
+                )
+                // Foreground KPI numbers (subtle scrim keeps contrast sharp over spikes)
+                .child(
+                    h_flex()
+                        .relative()
+                        .size_full()
+                        .px_3()
+                        .py_2()
+                        .items_start()
+                        .justify_between()
+                        .child(
+                            v_flex()
+                                .gap_0()
+                                .px(px(4.))
+                                .py(px(1.))
+                                .ml(px(-4.))
+                                .rounded(px(6.))
+                                .bg(text_scrim_bg)
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(div().size(px(6.)).rounded_full().bg(accent))
+                                        .child(div().text_xs().text_color(muted).child(label)),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("Cascadia Mono")
+                                        .text_base()
+                                        .font_semibold()
+                                        .child(backend::format_rate(rate)),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("Cascadia Mono")
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(format!("累计 {}", backend::format_bytes(total))),
+                                ),
+                        )
+                        .when(show_grid && peak > 0.0, |row| {
+                            row.child(
+                                div()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(text_scrim_bg)
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(10.))
+                                    .text_color(accent)
+                                    .child(format!("峰值 {}", backend::format_rate(peak))),
+                            )
+                        }),
+                )
+        };
+
         let filter_active = self.compiled_filter.is_some();
 
         h_flex()
             .w_full()
             .gap_3()
             .flex_shrink_0()
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(74.))
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .items_center()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(card_bg)
-                    .child(
-                        v_flex()
-                            .flex_shrink_0()
-                            .w(px(108.))
-                            .gap_0()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(div().size(px(6.)).rounded_full().bg(rx_color))
-                                    .child(div().text_xs().text_color(muted).child("接收速率")),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_base()
-                                    .font_semibold()
-                                    .child(backend::format_rate(self.rx_rate)),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(format!("累计 {}", backend::format_bytes(self.received_bytes))),
-                            ),
-                    )
-                    .child(div().flex_1().min_w_0().h(px(50.)).child(rx_chart)),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(74.))
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .items_center()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(card_bg)
-                    .child(
-                        v_flex()
-                            .flex_shrink_0()
-                            .w(px(108.))
-                            .gap_0()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(div().size(px(6.)).rounded_full().bg(tx_color))
-                                    .child(div().text_xs().text_color(muted).child("发送速率")),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_base()
-                                    .font_semibold()
-                                    .child(backend::format_rate(self.tx_rate)),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(format!("累计 {}", backend::format_bytes(self.sent_bytes))),
-                            ),
-                    )
-                    .child(div().flex_1().min_w_0().h(px(50.)).child(tx_chart)),
-            )
+            .child(render_rate_card(
+                "接收速率",
+                self.rx_rate,
+                self.received_bytes,
+                rx_peak,
+                rx_color,
+                rx_chart.into_any_element(),
+            ))
+            .child(render_rate_card(
+                "发送速率",
+                self.tx_rate,
+                self.sent_bytes,
+                tx_peak,
+                tx_color,
+                tx_chart.into_any_element(),
+            ))
             .child(
                 v_flex()
                     .w(px(164.))
@@ -925,25 +1167,43 @@ impl PulseUartApp {
             )
     }
 
-    pub(crate) fn render_debug_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_debug_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         h_flex()
             .size_full()
             .min_h_0()
             .items_start()
-            .gap_3()
+            .gap_0()
             .p_4()
+            .child(self.render_config_card(cx))
+            .child(self.render_v_splitter(
+                "splitter-debug-sidebar",
+                ActiveResize::DebugSidebar,
+                ("split-dbg-len", "split-dbg-thick", "split-dbg-t"),
+                window,
+                cx,
+            ))
             .child(
                 v_flex()
                     .flex_1()
                     .h_full()
                     .min_w_0()
                     .min_h_0()
-                    .gap_3()
-                    .child(self.render_telemetry_strip(cx))
+                    .gap_0()
+                    .child(div().mb_3().flex_shrink_0().child(self.render_telemetry_strip(cx)))
                     .child(self.render_log_card(cx))
+                    .child(self.render_h_splitter(
+                        "splitter-debug-send-h",
+                        ActiveResize::DebugSendHeight,
+                        ("split-dbg-h-len", "split-dbg-h-thick", "split-dbg-h-t"),
+                        window,
+                        cx,
+                    ))
                     .child(self.render_send_card(cx)),
             )
-            .child(self.render_config_card(cx))
     }
 
 }

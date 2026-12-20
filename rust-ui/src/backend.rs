@@ -716,7 +716,7 @@ fn build_log_header(
     raw_file: Option<&str>,
 ) -> String {
     let mut header = String::new();
-    header.push_str("# PulseUART 2.1.0\r\n");
+    header.push_str("# PulseUART 2.2.0\r\n");
     header.push_str(&format!("# Started: {}\r\n", started_iso));
     header.push_str(&format!("# Port: {}\r\n", port_label));
     header.push_str(&format!(
@@ -1311,6 +1311,33 @@ pub fn format_rate(bytes_per_second: f64) -> String {
     }
 }
 
+pub fn format_logs_txt(entries: &[DisplayEntry]) -> String {
+    entries
+        .iter()
+        .map(|entry| format!("[{}] {}", entry.timestamp, entry.message))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+pub fn format_logs_csv(entries: &[DisplayEntry]) -> String {
+    let mut out = String::from("\u{FEFF}timestamp,message\r\n");
+    for entry in entries {
+        out.push_str(&csv_escape(&entry.timestamp));
+        out.push(',');
+        out.push_str(&csv_escape(&entry.message));
+        out.push_str("\r\n");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1395,5 +1422,27 @@ mod tests {
             Some("COM12")
         );
         assert_eq!(extract_com_name("Generic Device"), None);
+    }
+
+    #[test]
+    fn formats_logs_txt_and_csv_with_rfc4180_escaping() {
+        let entries = vec![
+            DisplayEntry {
+                timestamp: "2026-12-21 05:00:01.001".into(),
+                message: "hello, \"world\"".into(),
+            },
+            DisplayEntry {
+                timestamp: "2026-12-21 05:00:02.002".into(),
+                message: "plain ok".into(),
+            },
+        ];
+        assert_eq!(
+            format_logs_txt(&entries),
+            "[2026-12-21 05:00:01.001] hello, \"world\"\r\n[2026-12-21 05:00:02.002] plain ok"
+        );
+        let csv = format_logs_csv(&entries);
+        assert!(csv.starts_with("\u{FEFF}timestamp,message\r\n"));
+        assert!(csv.contains("\"hello, \"\"world\"\"\""));
+        assert!(csv.contains(",plain ok\r\n"));
     }
 }

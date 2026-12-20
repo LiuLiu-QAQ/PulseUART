@@ -318,6 +318,9 @@ impl PulseUartApp {
                     .overflow_hidden()
                     .bg(card_bg)
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if this.settings.reduced_motion {
+                            return;
+                        }
                         if this.about_card_hovered[card_idx] != *hovered {
                             this.about_card_hovered[card_idx] = *hovered;
                             let now = Instant::now();
@@ -515,6 +518,7 @@ impl PulseUartApp {
         let feature_card = |title: &'static str, lines: Vec<&'static str>, cx: &Context<Self>| {
             v_flex()
                 .flex_1()
+                .h_full()
                 .min_w_0()
                 .gap_2()
                 .p_3()
@@ -557,22 +561,87 @@ impl PulseUartApp {
                             .items_center()
                             .gap_3()
                             .child(
-                                v_flex()
+                                h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap_0()
+                                    .items_center()
+                                    .gap_3()
                                     .child(
                                         div()
-                                            .text_xl()
-                                            .font_semibold()
-                                            .child("PulseUART 2.1"),
+                                            .size(px(40.))
+                                            .flex_shrink_0()
+                                            .rounded(px(10.))
+                                            .border_1()
+                                            .border_color(card_border)
+                                            .bg(card_bg)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(img(app_icon.clone()).size(px(28.))),
                                     )
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_0()
                                             .child(
-                                                "Rust + GPUI Kit 构建的串口日志、调试与 STM32 烧录工作台",
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_xl()
+                                                            .font_semibold()
+                                                            .child({
+                                                                let major = env!("CARGO_PKG_VERSION")
+                                                                    .split('.')
+                                                                    .next()
+                                                                    .unwrap_or("2");
+                                                                format!("PulseUART {major}")
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("about-version-pill")
+                                                            .px_2()
+                                                            .py(px(1.5))
+                                                            .rounded_full()
+                                                            .border_1()
+                                                            .border_color(primary.opacity(0.32))
+                                                            .bg(primary.opacity(0.10))
+                                                            .font_family("Cascadia Mono")
+                                                            .text_size(px(11.))
+                                                            .font_medium()
+                                                            .text_color(primary)
+                                                            .cursor_pointer()
+                                                            .hover(move |s| {
+                                                                s.bg(primary.opacity(0.18))
+                                                                    .border_color(
+                                                                        primary.opacity(0.55),
+                                                                    )
+                                                            })
+                                                            .tooltip(|window, cx| {
+                                                                Tooltip::new(
+                                                                    "当前版本（点击前往 GitHub Releases 查看更新）",
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .on_click(|_, _, cx| {
+                                                                cx.open_url("https://github.com/LiuLiu-QAQ/PulseUART/releases");
+                                                            })
+                                                            .child(concat!(
+                                                                "v",
+                                                                env!("CARGO_PKG_VERSION")
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(
+                                                        "Rust + GPUI Kit 构建的串口日志、调试与 STM32 烧录工作台",
+                                                    ),
                                             ),
                                     ),
                             )
@@ -663,7 +732,7 @@ impl PulseUartApp {
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .items_start()
+                    .items_stretch()
                     .gap_3()
                     .child(feature_card(
                         "串口调试",
@@ -725,6 +794,14 @@ impl PulseUartApp {
                             .text_color(muted)
                             .child(
                                 "程序本身只使用标准 Windows 串口与 TCP 接口；所有名片与图标均内嵌于单个 Rust 原生 EXE，不依赖 Python 解释器或额外运行库。",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child(
+                                "说明：部分型号开发板、串口芯片及无线模块烧录链路尚未在全部真实硬件环境下逐一实测；在生产或关键设备上操作前，请先结合实际硬件与官方固件验证。",
                             ),
                     ),
             )

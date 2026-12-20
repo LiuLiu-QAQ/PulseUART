@@ -1,7 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::animation::{EffectTransition, ease_out_cubic};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
@@ -22,13 +24,15 @@ use gpui_kit::*;
 use crate::backend;
 use crate::model::{program_log_path, read_program_log_lines};
 use crate::ui::{classify_flash_line_color, field};
-use crate::{IspSubTab, Page, PendingDangerAction, PulseUartApp};
+use crate::{ActiveResize, IspSubTab, Page, PendingDangerAction, PulseUartApp};
 
 impl PulseUartApp {
     pub(crate) fn render_firmware_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let path = self.settings.firmware_path.trim();
-        let expected_format = if self.settings.wired_protocol == 1 {
+        let use_isp_formats =
+            self.page == Page::WiredFlash && self.settings.wired_protocol == 1;
+        let expected_format = if use_isp_formats {
             "请选择有效的 HEX / BIN / S19 固件"
         } else {
             "请选择有效的 STM32 .bin 固件"
@@ -106,14 +110,14 @@ impl PulseUartApp {
                         div()
                             .text_size(px(10.5))
                             .text_color(muted.opacity(0.8))
-                            .child(if self.settings.wired_protocol == 1 && self.page == Page::WiredFlash {
+                            .child(if use_isp_formats {
                                 "支持拖入 .hex / .bin / .s19 固件文件"
                             } else {
                                 "支持拖入 .bin 固件文件"
                             }),
                     ),
             )
-            .when(self.settings.wired_protocol == 0, |this| {
+            .when(!use_isp_formats, |this| {
                 this.child(field(
                     "数据分包",
                     muted,
@@ -225,6 +229,18 @@ impl PulseUartApp {
                     )
                     .child(div().flex_1())
                     .child(Tag::secondary().outline().rounded_full().child(packet_text))
+                    .child(
+                        Button::new("copy-flash-log")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Copy)
+                            .label("复制")
+                            .tooltip("复制烧录日志")
+                            .disabled(self.flash_log.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.copy_flash_log(cx);
+                            })),
+                    )
                     .child(
                         Button::new("clear-flash-log")
                             .ghost()
@@ -360,9 +376,13 @@ impl PulseUartApp {
             )
     }
 
-    pub(crate) fn render_wired_flash_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_wired_flash_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.settings.wired_protocol == 1 {
-            return self.render_stm_isp_page(cx);
+            return self.render_stm_isp_page(window, cx);
         }
         let muted = cx.theme().muted_foreground;
         let running = self.flash_running;
@@ -391,15 +411,16 @@ impl PulseUartApp {
             .size_full()
             .min_h_0()
             .items_start()
-            .gap_3()
+            .gap_0()
             .p_4()
             .child(
                 v_flex()
-                    .w(px(432.))
+                    .w(px(self.settings.wired_sidebar_w))
                     .h_full()
                     .flex_shrink_0()
                     .gap_3()
                     .p_3()
+                    .pr(px(16.))
                     .rounded(px(12.))
                     .border_1()
                     .border_color(cx.theme().border)
@@ -426,6 +447,7 @@ impl PulseUartApp {
                                     .ghost()
                                     .small()
                                     .icon(IconName::RefreshCw)
+                                    .tooltip("刷新串口列表")
                                     .disabled(running)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.refresh_ports(window, cx);
@@ -468,6 +490,13 @@ impl PulseUartApp {
                     )
                     .child(controls),
             )
+            .child(self.render_v_splitter(
+                "splitter-wired-sidebar",
+                ActiveResize::WiredSidebar,
+                ("split-wired-len", "split-wired-thick", "split-wired-t"),
+                window,
+                cx,
+            ))
             .child(self.render_flash_output_card(
                 "有线烧录进度",
                 "WHEELTEC BootLoader · CRC16-XMODEM",
@@ -477,7 +506,11 @@ impl PulseUartApp {
             .into_any_element()
     }
 
-    pub(crate) fn render_stm_isp_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_stm_isp_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let running = self.flash_running;
         let entity = cx.entity();
@@ -580,6 +613,7 @@ impl PulseUartApp {
                 .flex_1()
                 .min_h_0()
                 .gap_3()
+                .pr(px(16.))
                 .overflow_y_scrollbar()
                 .child(field(
                     "烧录协议",
@@ -727,6 +761,7 @@ impl PulseUartApp {
                     .flex_1()
                     .min_h_0()
                     .gap_3()
+                    .pr(px(16.))
                     .overflow_y_scrollbar()
                     .child(
                         v_flex()
@@ -816,6 +851,7 @@ impl PulseUartApp {
                 .flex_1()
                 .min_h_0()
                 .gap_2()
+                .pr(px(16.))
                 .overflow_y_scrollbar()
                 .child(
                     v_flex()
@@ -966,13 +1002,20 @@ impl PulseUartApp {
                                     })),
                             ),
                     )
-                    .child(v_flex().flex_1().min_h_0().overflow_y_scrollbar().child(list))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .pr(px(16.))
+                            .overflow_y_scrollbar()
+                            .child(list),
+                    )
                     .into_any_element()
             }
         };
 
         let mut left_panel = v_flex()
-            .w(px(460.))
+            .w(px(self.settings.wired_sidebar_w))
             .h_full()
             .flex_shrink_0()
             .gap_3()
@@ -1007,6 +1050,7 @@ impl PulseUartApp {
                             .ghost()
                             .small()
                             .icon(IconName::RefreshCw)
+                            .tooltip("刷新串口列表")
                             .disabled(running)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.refresh_ports(window, cx);
@@ -1014,7 +1058,35 @@ impl PulseUartApp {
                     ),
             )
             .child(sub_tabs)
-            .child(body);
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .mr(px(-12.))
+                    .overflow_hidden()
+                    .child(if self.settings.reduced_motion {
+                        v_flex()
+                            .size_full()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(body)
+                            .into_any_element()
+                    } else {
+                        EffectTransition::new(Duration::from_millis(180))
+                            .ease(ease_out_cubic)
+                            .slide_y(px(5.), px(0.))
+                            .fade(0.0, 1.0)
+                            .apply(
+                                v_flex()
+                                    .size_full()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .child(body),
+                                ("isp-sub-tab-transition", self.isp_sub_tab.index() as u64),
+                            )
+                            .into_any_element()
+                    }),
+            );
 
         if let Some(banner) = danger_banner {
             left_panel = left_panel.child(banner);
@@ -1024,11 +1096,14 @@ impl PulseUartApp {
             left_panel = left_panel
                 .child(
                     h_flex()
-                        .gap_2()
+                        .w_full()
+                        .gap_1p5()
                         .child(
                             Button::new("isp-chip-info")
                                 .outline()
                                 .small()
+                                .flex_1()
+                                .icon(IconName::Cpu)
                                 .label("读器件")
                                 .disabled(running)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1039,6 +1114,8 @@ impl PulseUartApp {
                             Button::new("isp-run-app")
                                 .outline()
                                 .small()
+                                .flex_1()
+                                .icon(IconName::Play)
                                 .label("运行 GO")
                                 .disabled(running)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1049,6 +1126,8 @@ impl PulseUartApp {
                             Button::new("isp-read-flash")
                                 .outline()
                                 .small()
+                                .flex_1()
+                                .icon(IconName::HardDrive)
                                 .label("读 FLASH")
                                 .disabled(running)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1057,8 +1136,11 @@ impl PulseUartApp {
                         )
                         .child(
                             Button::new("isp-erase-chip")
+                                .danger()
                                 .outline()
                                 .small()
+                                .flex_1()
+                                .icon(IconName::Eraser)
                                 .label("清芯片")
                                 .disabled(running)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1073,12 +1155,19 @@ impl PulseUartApp {
             .size_full()
             .min_h_0()
             .items_start()
-            .gap_3()
+            .gap_0()
             .p_4()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.handle_dropped_firmware(paths.paths(), cx);
             }))
             .child(left_panel)
+            .child(self.render_v_splitter(
+                "splitter-isp-sidebar",
+                ActiveResize::WiredSidebar,
+                ("split-isp-len", "split-isp-thick", "split-isp-t"),
+                window,
+                cx,
+            ))
             .child(self.render_flash_output_card(
                 "STM32 ISP 进度",
                 "FlyMcu V0.2188 兼容 · 0x7F 同步 · 8E1 · F1/F2/F4",
@@ -1088,7 +1177,11 @@ impl PulseUartApp {
             .into_any_element()
     }
 
-    pub(crate) fn render_wireless_flash_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_wireless_flash_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let running = self.flash_running;
         let bluetooth_mode = self.settings.wireless_mode == 0;
@@ -1191,11 +1284,11 @@ impl PulseUartApp {
             .size_full()
             .min_h_0()
             .items_start()
-            .gap_3()
+            .gap_0()
             .p_4()
             .child(
                 v_flex()
-                    .w(px(432.))
+                    .w(px(self.settings.wireless_sidebar_w))
                     .h_full()
                     .flex_shrink_0()
                     .gap_3()
@@ -1225,6 +1318,7 @@ impl PulseUartApp {
                                     .ghost()
                                     .small()
                                     .icon(IconName::RefreshCw)
+                                    .tooltip("刷新串口列表")
                                     .disabled(running)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.refresh_ports(window, cx);
@@ -1235,21 +1329,35 @@ impl PulseUartApp {
                         v_flex()
                             .flex_1()
                             .min_h_0()
-                            .gap_3()
-                            .overflow_y_scrollbar()
-                            .child(field(
-                                "无线通道",
-                                muted,
-                                Select::new(&self.wireless_mode_select)
-                                    .w_full()
-                                    .disabled(running),
-                            ))
-                            .child(channel_controls)
-                            .child(div().h_px().w_full().bg(cx.theme().border))
-                            .child(self.render_firmware_picker(cx)),
+                            .mr(px(-12.))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .gap_3()
+                                    .pr(px(16.))
+                                    .overflow_y_scrollbar()
+                                    .child(field(
+                                        "无线通道",
+                                        muted,
+                                        Select::new(&self.wireless_mode_select)
+                                            .w_full()
+                                            .disabled(running),
+                                    ))
+                                    .child(channel_controls)
+                                    .child(div().h_px().w_full().bg(cx.theme().border))
+                                    .child(self.render_firmware_picker(cx)),
+                            ),
                     )
                     .child(controls),
             )
+            .child(self.render_v_splitter(
+                "splitter-wireless-sidebar",
+                ActiveResize::WirelessSidebar,
+                ("split-wl-len", "split-wl-thick", "split-wl-t"),
+                window,
+                cx,
+            ))
             .child(self.render_flash_output_card(
                 "无线烧录进度",
                 "经典蓝牙 SPP + Wi-Fi TCP · 同一 BootLoader 协议",

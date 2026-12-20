@@ -1,15 +1,20 @@
 use std::collections::VecDeque;
+use std::time::Duration;
 
+use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::{
     ActiveTheme, IndexPath, Theme,
     select::{SearchableVec, SelectState},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::*;
 
-use crate::PulseUartApp;
-use crate::StringSelect;
 use crate::flash::FlashPacketSize;
+use crate::model::{
+    DEBUG_SEND_H_DEFAULT, DEBUG_SIDEBAR_W_DEFAULT, FLASH_SIDEBAR_W_DEFAULT,
+};
+use crate::{ActiveResize, PulseUartApp, StringSelect};
 
 pub(crate) fn make_select(
     items: Vec<String>,
@@ -242,4 +247,216 @@ pub(crate) fn validate_firmware_path(
         fallback_name.trim().to_string()
     };
     Ok((path.to_string_lossy().to_string(), name))
+}
+
+fn default_size_for(target: ActiveResize) -> f32 {
+    match target {
+        ActiveResize::DebugSidebar => DEBUG_SIDEBAR_W_DEFAULT,
+        ActiveResize::DebugSendHeight => DEBUG_SEND_H_DEFAULT,
+        ActiveResize::WiredSidebar | ActiveResize::WirelessSidebar => FLASH_SIDEBAR_W_DEFAULT,
+    }
+}
+
+impl PulseUartApp {
+    fn set_resize_size(&mut self, target: ActiveResize, value: f32) {
+        match target {
+            ActiveResize::DebugSidebar => self.settings.debug_sidebar_w = value,
+            ActiveResize::DebugSendHeight => self.settings.debug_send_h = value,
+            ActiveResize::WiredSidebar => self.settings.wired_sidebar_w = value,
+            ActiveResize::WirelessSidebar => self.settings.wireless_sidebar_w = value,
+        }
+    }
+
+    fn current_resize_size(&self, target: ActiveResize) -> f32 {
+        match target {
+            ActiveResize::DebugSidebar => self.settings.debug_sidebar_w,
+            ActiveResize::DebugSendHeight => self.settings.debug_send_h,
+            ActiveResize::WiredSidebar => self.settings.wired_sidebar_w,
+            ActiveResize::WirelessSidebar => self.settings.wireless_sidebar_w,
+        }
+    }
+
+    pub(crate) fn render_v_splitter(
+        &self,
+        id: &'static str,
+        target: ActiveResize,
+        anim_ids: (&'static str, &'static str, &'static str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active = self.active_resize.is_some_and(|(t, _, _)| t == target);
+        let is_hovered = self.hovered_resize == Some(target);
+        let (target_h, target_w, target_t) = if is_active {
+            (px(62.), px(4.5), 1.0_f32)
+        } else if is_hovered {
+            (px(46.), px(3.5), 0.58_f32)
+        } else {
+            (px(28.), px(3.0), 0.0_f32)
+        };
+        let (pill_h, pill_w, t) = if self.settings.reduced_motion {
+            (target_h, target_w, target_t)
+        } else {
+            let motion = cx.theme().motion_tokens();
+            let len_policy =
+                Transition::new(Duration::from_millis(210)).easing(motion.easing_move.clone());
+            let thick_policy =
+                Transition::new(Duration::from_millis(160)).easing(motion.easing_move.clone());
+            (
+                transition(anim_ids.0, target_h, len_policy.clone(), window, cx),
+                transition(anim_ids.1, target_w, thick_policy, window, cx),
+                transition(anim_ids.2, target_t, len_policy, window, cx).clamp(0.0, 1.0),
+            )
+        };
+        let pill_color = if is_active || t > 0.72 {
+            let mix = ((t - 0.58) / 0.42).clamp(0.0, 1.0);
+            let base = cx.theme().muted_foreground.opacity(0.68);
+            let active = cx.theme().primary;
+            gpui_kit::hsla(
+                active.h,
+                base.s + (active.s - base.s) * mix,
+                base.l + (active.l - base.l) * mix,
+                base.a + (active.a - base.a) * mix,
+            )
+        } else {
+            cx.theme().muted_foreground.opacity(0.28 + 0.44 * (t / 0.58).clamp(0.0, 1.0))
+        };
+
+        div()
+            .id(id)
+            .w(px(12.))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_col_resize()
+            .tooltip(|window, cx| Tooltip::new("拖动调整宽度 · 双击恢复默认").build(window, cx))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    if this.hovered_resize != Some(target) {
+                        this.hovered_resize = Some(target);
+                        cx.notify();
+                    }
+                } else if this.hovered_resize == Some(target) {
+                    this.hovered_resize = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count >= 2 {
+                        this.set_resize_size(target, default_size_for(target));
+                        this.active_resize = None;
+                        this.settings.save();
+                        cx.notify();
+                        return;
+                    }
+                    let start_pos = f32::from(event.position.x);
+                    let start_size = this.current_resize_size(target);
+                    this.active_resize = Some((target, start_pos, start_size));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(pill_w)
+                    .h(pill_h)
+                    .rounded_full()
+                    .bg(pill_color),
+            )
+    }
+
+    pub(crate) fn render_h_splitter(
+        &self,
+        id: &'static str,
+        target: ActiveResize,
+        anim_ids: (&'static str, &'static str, &'static str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active = self.active_resize.is_some_and(|(t, _, _)| t == target);
+        let is_hovered = self.hovered_resize == Some(target);
+        let (target_w, target_h, target_t) = if is_active {
+            (px(62.), px(4.5), 1.0_f32)
+        } else if is_hovered {
+            (px(46.), px(3.5), 0.58_f32)
+        } else {
+            (px(28.), px(3.0), 0.0_f32)
+        };
+        let (pill_w, pill_h, t) = if self.settings.reduced_motion {
+            (target_w, target_h, target_t)
+        } else {
+            let motion = cx.theme().motion_tokens();
+            let len_policy =
+                Transition::new(Duration::from_millis(210)).easing(motion.easing_move.clone());
+            let thick_policy =
+                Transition::new(Duration::from_millis(160)).easing(motion.easing_move.clone());
+            (
+                transition(anim_ids.0, target_w, len_policy.clone(), window, cx),
+                transition(anim_ids.1, target_h, thick_policy, window, cx),
+                transition(anim_ids.2, target_t, len_policy, window, cx).clamp(0.0, 1.0),
+            )
+        };
+        let pill_color = if is_active || t > 0.72 {
+            let mix = ((t - 0.58) / 0.42).clamp(0.0, 1.0);
+            let base = cx.theme().muted_foreground.opacity(0.68);
+            let active = cx.theme().primary;
+            gpui_kit::hsla(
+                active.h,
+                base.s + (active.s - base.s) * mix,
+                base.l + (active.l - base.l) * mix,
+                base.a + (active.a - base.a) * mix,
+            )
+        } else {
+            cx.theme().muted_foreground.opacity(0.28 + 0.44 * (t / 0.58).clamp(0.0, 1.0))
+        };
+
+        div()
+            .id(id)
+            .h(px(12.))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_row_resize()
+            .tooltip(|window, cx| Tooltip::new("拖动调整高度 · 双击恢复默认").build(window, cx))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    if this.hovered_resize != Some(target) {
+                        this.hovered_resize = Some(target);
+                        cx.notify();
+                    }
+                } else if this.hovered_resize == Some(target) {
+                    this.hovered_resize = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count >= 2 {
+                        this.set_resize_size(target, default_size_for(target));
+                        this.active_resize = None;
+                        this.settings.save();
+                        cx.notify();
+                        return;
+                    }
+                    let start_pos = f32::from(event.position.y);
+                    let start_size = this.current_resize_size(target);
+                    this.active_resize = Some((target, start_pos, start_size));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .h(pill_h)
+                    .w(pill_w)
+                    .rounded_full()
+                    .bg(pill_color),
+            )
+    }
 }

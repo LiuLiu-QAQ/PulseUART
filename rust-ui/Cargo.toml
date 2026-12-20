@@ -1,8 +1,11 @@
 [package]
 name = "pulse-uart"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
+description = "Windows native serial logger, debugger, and STM32/WHEELTEC firmware flasher built with Rust and GPUI Kit."
+repository = "https://github.com/LiuLiu-QAQ/PulseUART"
+readme = "../README.md"
 
 [dependencies]
 gpui-kit = "1"

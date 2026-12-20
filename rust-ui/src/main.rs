@@ -20,17 +20,21 @@ use backend::{
 };
 use chrono::Local;
 use flash::{FlashEvent, FlashPacketSize, FlashRequest, FlashTransport};
-use gpui_kit::base::animation::EffectTransition;
+use gpui_kit::base::animation::{EffectTransition, ease_out_cubic};
 use gpui_kit::component::{
     ActiveTheme, IndexPath, Theme, ThemeMode, TitleBar,
     input::{InputEvent, InputState, TextareaState},
     select::{SearchableVec, SelectEvent, SelectState},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use model::{
-    AppSettings, DisplayMode, Encoding, FilterMode, FlowOpt, ParityOpt, SendNewline, StopOpt,
-    append_program_log, parse_flymcu_ini, program_log_path, read_program_log_lines,
+    AppSettings, DEBUG_SEND_H_DEFAULT, DEBUG_SEND_H_MAX, DEBUG_SEND_H_MIN,
+    DEBUG_SIDEBAR_W_DEFAULT, DEBUG_SIDEBAR_W_MAX, DEBUG_SIDEBAR_W_MIN, DisplayMode, Encoding,
+    FLASH_SIDEBAR_W_DEFAULT, FLASH_SIDEBAR_W_MAX, FLASH_SIDEBAR_W_MIN, FilterMode, FlowOpt,
+    ParityOpt, SendNewline, StopOpt, append_program_log, parse_flymcu_ini, program_log_path,
+    read_program_log_lines,
 };
 use smol::Timer;
 use author_cards::{
@@ -50,11 +54,17 @@ use stm_isp::{
     parse_f1_option_hex,
 };
 
-const MAX_HISTORY_ENTRIES: usize = 4000;
-
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/pulseuart-icon.png");
 
 pub(crate) type StringSelect = Entity<SelectState<SearchableVec<String>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActiveResize {
+    DebugSidebar,
+    DebugSendHeight,
+    WiredSidebar,
+    WirelessSidebar,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -62,6 +72,7 @@ pub(crate) enum Page {
     WiredFlash = 1,
     WirelessFlash = 2,
     About = 3,
+    Settings = 4,
 }
 
 impl Page {
@@ -82,6 +93,7 @@ impl Page {
             Page::WiredFlash => "有线烧录",
             Page::WirelessFlash => "无线烧录",
             Page::About => "关于",
+            Page::Settings => "设置",
         }
     }
 }
@@ -169,7 +181,9 @@ pub(crate) struct PulseUartApp {
     pub(crate) events_tx: Sender<backend::BackendEvent>,
     pub(crate) flash_tx: Sender<FlashEvent>,
     pub(crate) page: Page,
+    pub(crate) previous_page: Page,
     pub(crate) page_epoch: u64,
+    pub(crate) confirm_reset_settings: bool,
 
     pub(crate) ports: Vec<PortInfo>,
     pub(crate) port_select: StringSelect,
@@ -290,6 +304,8 @@ pub(crate) struct PulseUartApp {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) pending_focus_filter: bool,
     pub(crate) last_bounds_saved: Instant,
+    pub(crate) active_resize: Option<(ActiveResize, f32, f32)>,
+    pub(crate) hovered_resize: Option<ActiveResize>,
 }
 
 impl PulseUartApp {
@@ -531,7 +547,7 @@ impl PulseUartApp {
 
         let filter_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("筛选报文，例如：[SENSOR] 或 error|warn")
+                .placeholder("筛选报文：[SENSOR] 或 error|warn")
                 .default_value(settings.filter_pattern.clone())
         });
         let send_input = cx.new(|cx| {
@@ -738,11 +754,24 @@ impl PulseUartApp {
         subscriptions.push(cx.subscribe_in(
             &filter_input,
             window,
-            |this, state, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
+            |this, state, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
                     this.settings.filter_pattern = state.read(cx).value().to_string();
                     this.settings.save();
                     this.recompile_filter();
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => {
+                    cx.notify();
+                }
+                _ => {}
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &send_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if this.send_hex && matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
             },
@@ -999,7 +1028,9 @@ impl PulseUartApp {
             events_tx,
             flash_tx,
             page: Page::Debug,
+            previous_page: Page::Debug,
             page_epoch: 0,
+            confirm_reset_settings: false,
             ports,
             port_select,
             baud_select,
@@ -1116,6 +1147,8 @@ impl PulseUartApp {
             focus_handle,
             pending_focus_filter: false,
             last_bounds_saved: Instant::now(),
+            active_resize: None,
+            hovered_resize: None,
         };
 
         // Author card SVG textures are lazy-loaded only when entering Page::About
@@ -1607,22 +1640,41 @@ impl PulseUartApp {
 
     pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
+            if page == Page::Settings && self.page != Page::Settings {
+                self.previous_page = self.page;
+            }
+            if page != Page::Settings {
+                self.confirm_reset_settings = false;
+            }
             self.page = page;
             self.page_epoch = self.page_epoch.wrapping_add(1);
             self.error = None;
             if page == Page::About {
-                let now = Instant::now();
-                if self.about_intro_started.is_none() {
-                    self.about_intro_started = Some(now);
-                    self.about_card_expand = [1.0, 1.0];
-                    self.about_card_from = [1.0, 1.0];
-                    self.about_card_target = [1.0, 1.0];
-                    self.about_card_write = [1.0, 1.0];
-                    self.about_card_write_from = [1.0, 1.0];
-                    self.about_card_write_target = [1.0, 1.0];
+                if self.settings.reduced_motion {
+                    self.about_intro_started = Some(Instant::now());
+                    self.about_card_hovered = [false; 2];
+                    self.about_card_expand = [0.0, 0.0];
+                    self.about_card_from = [0.0, 0.0];
+                    self.about_card_target = [0.0, 0.0];
+                    self.about_card_write = [0.0, 0.0];
+                    self.about_card_write_from = [0.0, 0.0];
+                    self.about_card_write_target = [0.0, 0.0];
+                    self.card_assets = None;
+                    self.card_assets_requested_dark = None;
+                } else {
+                    let now = Instant::now();
+                    if self.about_intro_started.is_none() {
+                        self.about_intro_started = Some(now);
+                        self.about_card_expand = [1.0, 1.0];
+                        self.about_card_from = [1.0, 1.0];
+                        self.about_card_target = [1.0, 1.0];
+                        self.about_card_write = [1.0, 1.0];
+                        self.about_card_write_from = [1.0, 1.0];
+                        self.about_card_write_target = [1.0, 1.0];
+                    }
+                    self.ensure_about_card_assets(self.settings.dark_theme, cx);
+                    self.ensure_about_anim_loop(cx);
                 }
-                self.ensure_about_card_assets(self.settings.dark_theme, cx);
-                self.ensure_about_anim_loop(cx);
             } else {
                 self.about_card_hovered = [false; 2];
                 for i in 0..2 {
@@ -1906,6 +1958,11 @@ impl PulseUartApp {
 
     pub(crate) fn request_danger_action(&mut self, action: PendingDangerAction, cx: &mut Context<Self>) {
         if self.flash_running {
+            return;
+        }
+        if !self.settings.confirm_danger_actions {
+            self.pending_danger = Some(action);
+            self.confirm_danger_action(cx);
             return;
         }
         self.pending_danger = Some(action);
@@ -2315,7 +2372,7 @@ impl PulseUartApp {
                 self.visible.push_back(entry.clone());
             }
             self.history.push_back(entry);
-            if self.history.len() > MAX_HISTORY_ENTRIES
+            while self.history.len() > self.settings.log_buffer_limit
                 && let Some(old) = self.history.pop_front()
             {
                 let was_visible = self
@@ -2546,19 +2603,106 @@ impl PulseUartApp {
     }
 
     pub(crate) fn copy_visible(&mut self, cx: &mut Context<Self>) {
-        let text = self
-            .visible
-            .iter()
-            .map(|entry| format!("[{}] {}", entry.timestamp, entry.message))
-            .collect::<Vec<_>>()
-            .join("\r\n");
+        let entries: Vec<DisplayEntry> = self.visible.iter().cloned().collect();
+        let text = backend::format_logs_txt(&entries);
         if text.is_empty() {
             self.status = "当前没有可复制的日志。".into();
         } else {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.status = "已复制当前显示的日志。".into();
+            self.status = format!("已复制 {} 条当前显示的日志。", entries.len());
         }
         cx.notify();
+    }
+
+    pub(crate) fn export_visible_logs(&mut self, cx: &mut Context<Self>) {
+        if self.visible.is_empty() {
+            self.status = "当前没有可导出的日志。".into();
+            cx.notify();
+            return;
+        }
+        let entries: Vec<DisplayEntry> = self.visible.iter().cloned().collect();
+        let count = entries.len();
+        let directory = std::path::PathBuf::from(&self.settings.export_dir);
+        let default_name = format!(
+            "PulseUART_export_{}.txt",
+            Local::now().format("%Y%m%d_%H%M%S")
+        );
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_directory(directory)
+                .set_file_name(&default_name)
+                .add_filter("文本日志 (*.txt)", &["txt"])
+                .add_filter("CSV 表格 (*.csv)", &["csv"])
+                .save_file()
+                .await
+            else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let is_csv = path
+                .extension()
+                .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("csv"));
+            let content = if is_csv {
+                backend::format_logs_csv(&entries)
+            } else {
+                backend::format_logs_txt(&entries)
+            };
+            let result = std::fs::write(&path, content.as_bytes());
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.to_string_lossy().to_string());
+                        this.error = None;
+                        this.status = format!("已导出 {count} 条日志到 {name}");
+                    }
+                    Err(error) => {
+                        this.error = Some(format!("导出日志失败：{}", error));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn copy_flash_log(&mut self, cx: &mut Context<Self>) {
+        let text = self.flash_log.iter().cloned().collect::<Vec<_>>().join("\r\n");
+        if text.is_empty() {
+            self.flash_status = "当前没有可复制的烧录日志。".into();
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.flash_status = format!("已复制 {} 行烧录日志。", self.flash_log.len());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn pin_current_command(&mut self, cx: &mut Context<Self>) {
+        let raw = self.send_input.read(cx).value().to_string();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.status = "发送框为空，请先输入要收藏的指令。".into();
+            cx.notify();
+            return;
+        }
+        if let Some(pos) = self.settings.pinned_commands.iter().position(|c| c == trimmed) {
+            self.settings.pinned_commands.remove(pos);
+        }
+        self.settings.pinned_commands.insert(0, trimmed.to_string());
+        self.settings.pinned_commands.truncate(8);
+        self.settings.save();
+        self.status = format!("已收藏常用指令（共 {} 条）。", self.settings.pinned_commands.len());
+        cx.notify();
+    }
+
+    pub(crate) fn unpin_command(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.settings.pinned_commands.len() {
+            self.settings.pinned_commands.remove(index);
+            self.settings.save();
+            cx.notify();
+        }
     }
 
     pub(crate) fn choose_export_dir(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2580,6 +2724,85 @@ impl PulseUartApp {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn trim_history_to_limit(&mut self) {
+        let limit = self.settings.log_buffer_limit;
+        let mut changed = false;
+        while self.history.len() > limit {
+            if let Some(old) = self.history.pop_front() {
+                let was_visible = self
+                    .compiled_filter
+                    .as_ref()
+                    .is_none_or(|filter| filter.matches(&old.message));
+                if was_visible {
+                    self.visible.pop_front();
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.refresh_snapshot();
+        }
+    }
+
+    pub(crate) fn reset_layout_defaults(&mut self, cx: &mut Context<Self>) {
+        self.settings.debug_sidebar_w = DEBUG_SIDEBAR_W_DEFAULT;
+        self.settings.debug_send_h = DEBUG_SEND_H_DEFAULT;
+        self.settings.wired_sidebar_w = FLASH_SIDEBAR_W_DEFAULT;
+        self.settings.wireless_sidebar_w = FLASH_SIDEBAR_W_DEFAULT;
+        self.settings.window_x = None;
+        self.settings.window_y = None;
+        self.settings.window_w = None;
+        self.settings.window_h = None;
+        self.settings.window_maximized = false;
+        self.settings.save();
+        self.status = "已恢复默认分栏与窗口布局。".into();
+        cx.notify();
+    }
+
+    pub(crate) fn open_settings_folder(&mut self, cx: &mut Context<Self>) {
+        let path = model::settings_path();
+        let mut command = std::process::Command::new("explorer.exe");
+        if path.exists() {
+            command.arg(format!("/select,{}", path.to_string_lossy()));
+        } else if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            command.arg(parent);
+        }
+        if let Err(error) = command.spawn() {
+            self.error = Some(format!("无法打开配置目录：{}", error));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_all_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = AppSettings::default();
+        self.settings = defaults.clone();
+        self.settings.save();
+        self.auto_scroll = defaults.auto_scroll;
+        self.save_raw = defaults.save_raw;
+        self.filter_case_sensitive = defaults.filter_case_sensitive;
+        self.send_hex = defaults.send_hex;
+        self.confirm_reset_settings = false;
+        self.trim_history_to_limit();
+        Theme::change(ThemeMode::Light, Some(window), cx);
+        apply_brand_theme(cx);
+        self.wired_protocol_select.update(cx, |state, cx| {
+            state.set_selected_index(
+                Some(IndexPath::new(wired_protocol_label_index(
+                    defaults.wired_protocol,
+                ))),
+                window,
+                cx,
+            );
+        });
+        self.filter_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.recompile_filter();
+        self.status = "全部偏好设置已恢复为默认值（已保存日志不受影响）。".into();
+        cx.notify();
     }
 
     pub(crate) fn open_log_folder(&mut self, cx: &mut Context<Self>) {
@@ -2692,9 +2915,81 @@ impl Render for PulseUartApp {
                 state.focus(window, cx);
             });
         }
+        let active_resize_kind = self.active_resize.map(|(t, _, _)| t);
         let mut root = v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
+            .when(
+                matches!(
+                    active_resize_kind,
+                    Some(
+                        ActiveResize::DebugSidebar
+                            | ActiveResize::WiredSidebar
+                            | ActiveResize::WirelessSidebar
+                    )
+                ),
+                |this| this.cursor_col_resize(),
+            )
+            .when(active_resize_kind == Some(ActiveResize::DebugSendHeight), |this| {
+                this.cursor_row_resize()
+            })
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let Some((target, start_pos, start_size)) = this.active_resize else {
+                    return;
+                };
+                let vp = window.viewport_size();
+                let vp_w = f32::from(vp.width);
+                let vp_h = f32::from(vp.height);
+                match target {
+                    ActiveResize::DebugSidebar => {
+                        let max_w = (vp_w - 500.0)
+                            .clamp(DEBUG_SIDEBAR_W_MIN, DEBUG_SIDEBAR_W_MAX);
+                        let delta = f32::from(event.position.x) - start_pos;
+                        this.settings.debug_sidebar_w =
+                            (start_size + delta).clamp(DEBUG_SIDEBAR_W_MIN, max_w);
+                    }
+                    ActiveResize::WiredSidebar => {
+                        let max_w = (vp_w - 400.0)
+                            .clamp(FLASH_SIDEBAR_W_MIN, FLASH_SIDEBAR_W_MAX);
+                        let delta = f32::from(event.position.x) - start_pos;
+                        this.settings.wired_sidebar_w =
+                            (start_size + delta).clamp(FLASH_SIDEBAR_W_MIN, max_w);
+                    }
+                    ActiveResize::WirelessSidebar => {
+                        let max_w = (vp_w - 400.0)
+                            .clamp(FLASH_SIDEBAR_W_MIN, FLASH_SIDEBAR_W_MAX);
+                        let delta = f32::from(event.position.x) - start_pos;
+                        this.settings.wireless_sidebar_w =
+                            (start_size + delta).clamp(FLASH_SIDEBAR_W_MIN, max_w);
+                    }
+                    ActiveResize::DebugSendHeight => {
+                        let max_h = (vp_h - 320.0)
+                            .clamp(DEBUG_SEND_H_MIN, DEBUG_SEND_H_MAX);
+                        let delta = start_pos - f32::from(event.position.y);
+                        this.settings.debug_send_h =
+                            (start_size + delta).clamp(DEBUG_SEND_H_MIN, max_h);
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.active_resize.take().is_some() {
+                        this.settings.save();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.active_resize.take().is_some() {
+                        this.settings.save();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let mods = event.keystroke.modifiers;
                 if mods.control && !mods.alt {
@@ -2710,6 +3005,11 @@ impl Render for PulseUartApp {
                                 this.clear_display(cx);
                             }
                         }
+                        "s" | "S" => {
+                            if this.page == Page::Debug {
+                                this.export_visible_logs(cx);
+                            }
+                        }
                         "f" | "F" => {
                             if this.page != Page::Debug {
                                 this.set_page(Page::Debug, cx);
@@ -2723,23 +3023,30 @@ impl Render for PulseUartApp {
             }))
             .bg(cx.theme().muted)
             .text_color(cx.theme().foreground)
-            .child(self.render_title_bar(cx));
+            .child(self.render_title_bar(window, cx));
         if self.error.is_some() {
             root = root.child(self.render_error_banner(cx));
         }
         let page = match self.page {
-            Page::Debug => self.render_debug_page(cx).into_any_element(),
-            Page::WiredFlash => self.render_wired_flash_page(cx).into_any_element(),
-            Page::WirelessFlash => self.render_wireless_flash_page(cx).into_any_element(),
+            Page::Debug => self.render_debug_page(window, cx).into_any_element(),
+            Page::WiredFlash => self.render_wired_flash_page(window, cx).into_any_element(),
+            Page::WirelessFlash => self.render_wireless_flash_page(window, cx).into_any_element(),
             Page::About => self.render_about_page(window, cx).into_any_element(),
+            Page::Settings => self.render_settings_page(window, cx).into_any_element(),
         };
-        let animated_page = EffectTransition::new(Duration::from_millis(220))
-            .slide_y(px(6.), px(0.))
-            .fade(0.0, 1.0)
-            .apply(
-                v_flex().size_full().min_h_0().child(page),
-                ("page-transition", self.page_epoch),
-            );
+        let content: AnyElement = if self.settings.reduced_motion {
+            v_flex().size_full().min_h_0().child(page).into_any_element()
+        } else {
+            EffectTransition::new(Duration::from_millis(240))
+                .ease(ease_out_cubic)
+                .slide_y(px(8.), px(0.))
+                .fade(0.0, 1.0)
+                .apply(
+                    v_flex().size_full().min_h_0().child(page),
+                    ("page-transition", self.page_epoch),
+                )
+                .into_any_element()
+        };
         root.child(self.render_nav_bar(cx))
             .child(
                 div()
@@ -2747,15 +3054,37 @@ impl Render for PulseUartApp {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .child(animated_page),
+                    .child(content),
             )
             .child(self.render_status_bar(cx))
     }
 }
 
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Bluetooth, Broom, Eraser, Plug, Send, Terminal, X]
+);
+
+struct PulseUartAssets;
+
+impl AssetSource for PulseUartAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(data) = ExtraIcons.load(path)? {
+            return Ok(Some(data));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut items = gpui_kit::assets::Assets.list(path)?;
+        items.extend(ExtraIcons.list(path)?);
+        Ok(items)
+    }
+}
+
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(PulseUartAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             let mut window_options = TitleBar::window_options();
