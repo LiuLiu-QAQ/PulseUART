@@ -1,0 +1,1264 @@
+use std::fs;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chrono::Local;
+use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
+
+use crate::flash::FlashEvent;
+
+const SYNC: u8 = 0x7F;
+const ACK: u8 = 0x79;
+const NACK: u8 = 0x1F;
+
+const CMD_GET_VERSION: u8 = 0x01;
+const CMD_GET_ID: u8 = 0x02;
+const CMD_READ_MEMORY: u8 = 0x11;
+const CMD_GO: u8 = 0x21;
+const CMD_WRITE_MEMORY: u8 = 0x31;
+const CMD_ERASE: u8 = 0x43;
+const CMD_EXTENDED_ERASE: u8 = 0x44;
+const CMD_READOUT_UNPROTECT: u8 = 0x92;
+
+const STM32_FLASH_BASE: u32 = 0x0800_0000;
+const F1_OPTION_BYTES: u32 = 0x1FFF_F800;
+const F1_UID: u32 = 0x1FFF_F7E8;
+const F1_FLASH_SIZE: u32 = 0x1FFF_F7E0;
+const F4_OPTION_BYTES: u32 = 0x1FFF_C000;
+const F4_UID: u32 = 0x1FFF_7A10;
+const F4_FLASH_SIZE: u32 = 0x1FFF_7A22;
+const MAX_FIRMWARE_SPAN: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum ResetIspMode {
+    None = 0,
+    ResetDtrLow = 1,
+    ResetDtrLowIspRtsLow = 2,
+    ResetDtrLowIspRtsHigh = 3,
+    ResetDtrHigh = 4,
+    ResetDtrHighIspRtsLow = 5,
+    #[default]
+    ResetDtrHighIspRtsHigh = 6,
+    ResetRtsLow = 7,
+    ResetRtsLowIspDtrLow = 8,
+    ResetRtsLowIspDtrHigh = 9,
+    ResetRtsHigh = 10,
+    ResetRtsHighIspDtrLow = 11,
+    ResetRtsHighIspDtrHigh = 12,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Dtr,
+    Rts,
+}
+
+impl ResetIspMode {
+    pub const ALL: [Self; 13] = [
+        Self::None,
+        Self::ResetDtrLow,
+        Self::ResetDtrLowIspRtsLow,
+        Self::ResetDtrLowIspRtsHigh,
+        Self::ResetDtrHigh,
+        Self::ResetDtrHighIspRtsLow,
+        Self::ResetDtrHighIspRtsHigh,
+        Self::ResetRtsLow,
+        Self::ResetRtsLowIspDtrLow,
+        Self::ResetRtsLowIspDtrHigh,
+        Self::ResetRtsHigh,
+        Self::ResetRtsHighIspDtrLow,
+        Self::ResetRtsHighIspDtrHigh,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "不使用 RTS 和 DTR",
+            Self::ResetDtrLow => "DTR 低电平复位，不用 RTS",
+            Self::ResetDtrLowIspRtsLow => "DTR 低电平复位，RTS 低电平进 BootLoader",
+            Self::ResetDtrLowIspRtsHigh => "DTR 低电平复位，RTS 高电平进 BootLoader",
+            Self::ResetDtrHigh => "DTR 高电平复位，不用 RTS",
+            Self::ResetDtrHighIspRtsLow => "DTR 高电平复位，RTS 低电平进 BootLoader",
+            Self::ResetDtrHighIspRtsHigh => "DTR 高电平复位，RTS 高电平进 BootLoader",
+            Self::ResetRtsLow => "RTS 低电平复位，不用 DTR",
+            Self::ResetRtsLowIspDtrLow => "RTS 低电平复位，DTR 低电平进 BootLoader",
+            Self::ResetRtsLowIspDtrHigh => "RTS 低电平复位，DTR 高电平进 BootLoader",
+            Self::ResetRtsHigh => "RTS 高电平复位，不用 DTR",
+            Self::ResetRtsHighIspDtrLow => "RTS 高电平复位，DTR 低电平进 BootLoader",
+            Self::ResetRtsHighIspDtrHigh => "RTS 高电平复位，DTR 高电平进 BootLoader",
+        }
+    }
+
+    pub fn from_index(index: u8) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    fn reset_control(self) -> Option<(Line, bool)> {
+        match self {
+            Self::None => None,
+            Self::ResetDtrLow | Self::ResetDtrLowIspRtsLow | Self::ResetDtrLowIspRtsHigh => {
+                Some((Line::Dtr, false))
+            }
+            Self::ResetDtrHigh | Self::ResetDtrHighIspRtsLow | Self::ResetDtrHighIspRtsHigh => {
+                Some((Line::Dtr, true))
+            }
+            Self::ResetRtsLow | Self::ResetRtsLowIspDtrLow | Self::ResetRtsLowIspDtrHigh => {
+                Some((Line::Rts, false))
+            }
+            Self::ResetRtsHigh | Self::ResetRtsHighIspDtrLow | Self::ResetRtsHighIspDtrHigh => {
+                Some((Line::Rts, true))
+            }
+        }
+    }
+
+    fn isp_control(self) -> Option<(Line, bool)> {
+        match self {
+            Self::ResetDtrLowIspRtsLow | Self::ResetDtrHighIspRtsLow => Some((Line::Rts, false)),
+            Self::ResetDtrLowIspRtsHigh | Self::ResetDtrHighIspRtsHigh => Some((Line::Rts, true)),
+            Self::ResetRtsLowIspDtrLow | Self::ResetRtsHighIspDtrLow => Some((Line::Dtr, false)),
+            Self::ResetRtsLowIspDtrHigh | Self::ResetRtsHighIspDtrHigh => Some((Line::Dtr, true)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum IspOperation {
+    Program {
+        firmware_path: String,
+        verify: bool,
+        run_after: bool,
+        write_default_options_f1: bool,
+    },
+    ChipInfo,
+    EraseChip,
+    UnprotectChip,
+    ReadFlash {
+        output_path: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct IspRequest {
+    pub port_name: String,
+    pub baud: u32,
+    pub reset_isp_mode: ResetIspMode,
+    pub operation: IspOperation,
+}
+
+pub fn spawn_isp(request: IspRequest, events: Sender<FlashEvent>) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_for_thread = cancel.clone();
+    thread::spawn(move || {
+        let result = run_isp(&request, &events, &cancel_for_thread);
+        let (success, message) = match result {
+            Ok(message) => (true, message),
+            Err(error) => (false, error),
+        };
+        let _ = events.send(FlashEvent::Finished { success, message });
+    });
+    cancel
+}
+
+fn log(events: &Sender<FlashEvent>, message: impl Into<String>) {
+    let line = format!("[{}] {}", Local::now().format("%H:%M:%S"), message.into());
+    let _ = events.send(FlashEvent::Log(line));
+}
+
+fn progress(events: &Sender<FlashEvent>, percent: f32, completed: usize, total: usize) {
+    let _ = events.send(FlashEvent::Progress {
+        percent: percent.clamp(0.0, 100.0),
+        sent_packets: completed,
+        total_packets: total,
+    });
+}
+
+fn cancelled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Relaxed)
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
+    if cancelled(cancel) {
+        Err("烧录已被强制停止。".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn run_isp(
+    request: &IspRequest,
+    events: &Sender<FlashEvent>,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let image = match &request.operation {
+        IspOperation::Program { firmware_path, .. } => {
+            Some(load_firmware(Path::new(firmware_path))?)
+        }
+        _ => None,
+    };
+
+    log(
+        events,
+        format!(
+            "打开 {}（{} baud，8 数据位，偶校验，1 停止位）…",
+            request.port_name, request.baud
+        ),
+    );
+    let mut link = IspLink::connect(&request.port_name, request.baud, request.reset_isp_mode)?;
+    link.enter_bootloader()?;
+    log(events, "控制 DTR/RTS，正在同步 STM32 系统 BootLoader…");
+    link.sync(cancel)?;
+    log(events, "同步成功（0x7F → ACK）。");
+    let info = read_device_info(&mut link, events, cancel)?;
+
+    let result = match &request.operation {
+        IspOperation::Program {
+            verify,
+            run_after,
+            write_default_options_f1,
+            ..
+        } => program(
+            &mut link,
+            &info,
+            image.as_ref().expect("program firmware image"),
+            *verify,
+            *run_after,
+            *write_default_options_f1,
+            events,
+            cancel,
+        ),
+        IspOperation::ChipInfo => {
+            log(events, "器件信息读取完成。");
+            Ok("器件信息读取完成。".into())
+        }
+        IspOperation::EraseChip => {
+            log(events, "开始全片擦除，请勿断电…");
+            erase_device(&mut link, &info, events, cancel)?;
+            Ok("全片擦除成功。".into())
+        }
+        IspOperation::UnprotectChip => {
+            log(
+                events,
+                "开始解除读保护并全片擦除，请勿断电；此操作会清空主 FLASH…",
+            );
+            link.readout_unprotect(cancel)?;
+            let message = "读保护解除并全片擦除成功。".to_string();
+            log(events, &message);
+            Ok(message)
+        }
+        IspOperation::ReadFlash { output_path } => {
+            read_flash(&mut link, &info, output_path, events, cancel)
+        }
+    };
+
+    match result {
+        Ok(message) => {
+            link.leave_bootloader()?;
+            Ok(message)
+        }
+        Err(error) => {
+            let _ = link.leave_bootloader();
+            Err(error)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    F1,
+    F4,
+}
+
+#[derive(Debug)]
+struct DeviceInfo {
+    family: Family,
+    flash_size_kb: u32,
+    option_address: u32,
+    read_protected: bool,
+}
+
+impl DeviceInfo {
+    fn needs_f4_unprotect(&self) -> bool {
+        self.family == Family::F4 && self.read_protected
+    }
+}
+
+fn detect_family(pid: u16) -> Option<(Family, &'static str, u32)> {
+    match pid {
+        0x410 => Some((Family::F1, "STM32F10x 中容量", 128)),
+        0x412 => Some((Family::F1, "STM32F10x 小容量", 32)),
+        0x414 => Some((Family::F1, "STM32F10x 大容量", 512)),
+        0x418 => Some((Family::F1, "STM32F10x 互联型", 256)),
+        0x420 => Some((Family::F1, "STM32F10x 中容量超值系列", 128)),
+        0x428 => Some((Family::F1, "STM32F10x 超大容量", 1024)),
+        0x430 => Some((Family::F1, "STM32F10x 超大容量", 1024)),
+        0x413 => Some((Family::F4, "STM32F40x / F41x", 1024)),
+        0x419 => Some((Family::F4, "STM32F42x / F43x", 2048)),
+        0x421 => Some((Family::F4, "STM32F446", 512)),
+        0x423 => Some((Family::F4, "STM32F401", 512)),
+        0x431 => Some((Family::F4, "STM32F411", 512)),
+        0x433 => Some((Family::F4, "STM32F401", 512)),
+        _ => None,
+    }
+}
+
+fn read_device_info(
+    link: &mut IspLink,
+    events: &Sender<FlashEvent>,
+    cancel: &AtomicBool,
+) -> Result<DeviceInfo, String> {
+    let bootloader_version = link.get_version(cancel).unwrap_or(0.0);
+    let pid = link.get_pid(cancel)?;
+    let Some((family, model, fallback_kb)) = detect_family(pid) else {
+        return Err(format!(
+            "未识别的 STM32 PID 0x{:04X}；FlyMcu 兼容模式当前支持 STM32F1/F4。",
+            pid
+        ));
+    };
+    let (flash_size_address, option_address, uid_address) = match family {
+        Family::F1 => (F1_FLASH_SIZE, F1_OPTION_BYTES, F1_UID),
+        Family::F4 => (F4_FLASH_SIZE, F4_OPTION_BYTES, F4_UID),
+    };
+
+    let flash_size_kb = match link.read_u16(flash_size_address, cancel) {
+        Ok(value) if (8..=4096).contains(&value) => value,
+        _ => fallback_kb,
+    };
+    log(
+        events,
+        format!(
+            "Chip: {}（PID 0x{:04X}，{}KB Flash），BootLoader V{:.1}",
+            model, pid, flash_size_kb, bootloader_version
+        ),
+    );
+
+    match link.read_memory(uid_address, 12, cancel) {
+        Ok(uid) => log(events, format!("96-bit UID: {}", format_hex(&uid))),
+        Err(error) => log(events, format!("未能读取 UID：{}", error)),
+    }
+
+    let mut read_protected = false;
+    match link.read_memory(option_address, 16, cancel) {
+        Ok(options) => {
+            log(events, format!("Option bytes: {}", format_hex(&options)));
+            let rdp = options.first().copied().unwrap_or(0xFF);
+            if family == Family::F1 {
+                if rdp == 0xA5 {
+                    log(events, "读保护状态：关闭（RDP = 0xA5）。");
+                } else {
+                    read_protected = true;
+                    log(events, "读保护状态：已启用，需先解除读保护并全片擦除。");
+                }
+            } else if rdp == 0xAA {
+                log(events, "读保护状态：关闭（F4 RDP = 0xAA）。");
+            } else if rdp == 0xCC {
+                read_protected = true;
+                log(events, "读保护状态：F4 Level 2（RDP = 0xCC，不可解除）。");
+            } else {
+                read_protected = true;
+                log(
+                    events,
+                    "读保护状态：F4 Level 1（将按 V0.2188 流程解除保护）。",
+                );
+            }
+        }
+        Err(error) => {
+            read_protected = true;
+            log(
+                events,
+                format!("未读取到选项字节（芯片可能启用了读保护）：{}", error),
+            );
+        }
+    }
+
+    Ok(DeviceInfo {
+        family,
+        flash_size_kb,
+        option_address,
+        read_protected,
+    })
+}
+
+fn erase_device(
+    link: &mut IspLink,
+    info: &DeviceInfo,
+    events: &Sender<FlashEvent>,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if info.needs_f4_unprotect() {
+        log(
+            events,
+            "检测到 STM32F4 读保护：按 FlyMcu V0.2188 修订执行 READOUT_UNPROTECT (0x92)，由芯片完成全片擦除…",
+        );
+        link.readout_unprotect(cancel)?;
+        log(events, "F4 读保护已解除，全片擦除完成。");
+        Ok(())
+    } else {
+        log(events, "开始全片擦除，F4 全片擦除可能需要数十秒…");
+        link.mass_erase(&info.family, cancel)?;
+        log(events, "全片擦除成功。");
+        Ok(())
+    }
+}
+
+fn program(
+    link: &mut IspLink,
+    info: &DeviceInfo,
+    image: &FirmwareImage,
+    verify: bool,
+    run_after: bool,
+    write_default_options_f1: bool,
+    events: &Sender<FlashEvent>,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let flash_end = STM32_FLASH_BASE + info.flash_size_kb.saturating_mul(1024);
+    if image.start < STM32_FLASH_BASE
+        || image.start.saturating_add(image.data.len() as u32) > flash_end
+    {
+        return Err(format!(
+            "固件地址范围 0x{:08X}–0x{:08X} 超出该芯片的 Flash 范围 0x{:08X}–0x{:08X}。",
+            image.start,
+            image.start.saturating_add(image.data.len() as u32),
+            STM32_FLASH_BASE,
+            flash_end
+        ));
+    }
+    if image.start % 4 != 0 {
+        return Err("STM32 系统 BootLoader 要求写入起始地址按 4 字节对齐。".into());
+    }
+
+    log(
+        events,
+        format!(
+            "固件：{}，起始 0x{:08X}，共 {} 字节（{} 个 256 字节写入块）。",
+            image.file_name,
+            image.start,
+            image.data.len(),
+            image.data.len().div_ceil(256)
+        ),
+    );
+    erase_device(link, info, events, cancel)?;
+
+    let mut padded = image.data.clone();
+    while padded.len() % 4 != 0 {
+        padded.push(0xFF);
+    }
+    let write_chunks = padded.len().div_ceil(256);
+    let verify_chunks = if verify {
+        image.data.len().div_ceil(256)
+    } else {
+        0
+    };
+    let total_units = write_chunks + verify_chunks;
+    let mut completed_units = 0usize;
+
+    for (index, chunk) in padded.chunks(256).enumerate() {
+        check_cancel(cancel)?;
+        let offset = index * 256;
+        link.write_memory(image.start + offset as u32, chunk, cancel)?;
+        completed_units += 1;
+        let percent =
+            completed_units as f32 / total_units.max(1) as f32 * if verify { 80.0 } else { 100.0 };
+        progress(events, percent, completed_units, total_units);
+    }
+    log(events, format!("程序写入完成：{} 字节。", image.data.len()));
+
+    if verify {
+        log(events, "开始回读校验…");
+        for (index, expected) in image.data.chunks(256).enumerate() {
+            check_cancel(cancel)?;
+            let offset = index * 256;
+            let actual = link.read_memory(image.start + offset as u32, expected.len(), cancel)?;
+            if actual != expected {
+                let mismatch = actual
+                    .iter()
+                    .zip(expected)
+                    .position(|(left, right)| left != right)
+                    .unwrap_or(0);
+                return Err(format!(
+                    "校验失败：地址 0x{:08X}，期望 0x{:02X}，实际 0x{:02X}。",
+                    image.start + (offset + mismatch) as u32,
+                    expected[mismatch],
+                    actual[mismatch]
+                ));
+            }
+            completed_units += 1;
+            let percent = 80.0
+                + completed_units.saturating_sub(write_chunks) as f32 / verify_chunks.max(1) as f32
+                    * 20.0;
+            progress(events, percent, completed_units, total_units);
+        }
+        log(events, "回读校验成功。");
+    }
+
+    if write_default_options_f1 {
+        if info.family == Family::F1 {
+            log(
+                events,
+                "写入 FlyMcu 默认选项字节：RDP=A5，USER/Data/WRP=FF。",
+            );
+            link.write_memory(info.option_address, &default_f1_option_bytes(), cancel)?;
+            log(events, "默认选项字节写入成功。");
+        } else {
+            log(
+                events,
+                "STM32F4 选项字节格式不同，当前仅自动写入 F1 默认值；本次已跳过。",
+            );
+        }
+    }
+
+    link.leave_bootloader()?;
+    if run_after {
+        log(events, "发送 GO 0x08000000，运行用户程序。");
+        link.go(STM32_FLASH_BASE, cancel)?;
+    }
+
+    progress(events, 100.0, total_units.max(1), total_units.max(1));
+    let message = format!(
+        "编程成功：{}（{} 字节{}）。",
+        image.file_name,
+        image.data.len(),
+        if verify { "，已校验" } else { "" }
+    );
+    log(events, &message);
+    Ok(message)
+}
+
+fn read_flash(
+    link: &mut IspLink,
+    info: &DeviceInfo,
+    output_path: &str,
+    events: &Sender<FlashEvent>,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    if info.read_protected {
+        return Err(
+            "芯片启用了读保护，无法读取 FLASH。请先执行“解除保护”，但要注意该操作会全片擦除。"
+                .into(),
+        );
+    }
+    let size = info.flash_size_kb.saturating_mul(1024) as usize;
+    log(
+        events,
+        format!("开始读取 FLASH：0x08000000，共 {}KB…", info.flash_size_kb),
+    );
+    let mut data = Vec::with_capacity(size);
+    let total_chunks = size.div_ceil(256).max(1);
+    for chunk_index in 0..total_chunks {
+        check_cancel(cancel)?;
+        let offset = chunk_index * 256;
+        let length = (size - offset).min(256);
+        let bytes = link.read_memory(STM32_FLASH_BASE + offset as u32, length, cancel)?;
+        data.extend_from_slice(&bytes);
+        progress(
+            events,
+            (chunk_index + 1) as f32 / total_chunks as f32 * 100.0,
+            chunk_index + 1,
+            total_chunks,
+        );
+    }
+    fs::write(output_path, &data)
+        .map_err(|error| format!("无法保存读取结果 {}：{}", output_path, error))?;
+    let message = format!(
+        "FLASH 读取成功：{}KB，已保存到 {}。",
+        info.flash_size_kb, output_path
+    );
+    log(events, &message);
+    Ok(message)
+}
+
+fn default_f1_option_bytes() -> [u8; 16] {
+    [
+        0xA5, 0x5A, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+        0x00,
+    ]
+}
+
+fn format_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{:02X}", byte))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+struct IspLink {
+    port: Box<dyn SerialPort>,
+    mode: ResetIspMode,
+}
+
+impl IspLink {
+    fn connect(port_name: &str, baud: u32, mode: ResetIspMode) -> Result<Self, String> {
+        let port = serialport::new(port_name, baud)
+            .data_bits(DataBits::Eight)
+            .parity(Parity::Even)
+            .stop_bits(StopBits::One)
+            .flow_control(FlowControl::None)
+            .timeout(Duration::from_millis(100))
+            .open()
+            .map_err(|error| {
+                format!(
+                    "无法打开串口 {}：{}。请确认端口未被占用且驱动支持 8E1。",
+                    port_name, error
+                )
+            })?;
+        Ok(Self { port, mode })
+    }
+
+    fn set_line(&mut self, line: Line, high: bool) -> Result<(), String> {
+        let result = match line {
+            Line::Dtr => self.port.write_data_terminal_ready(high),
+            Line::Rts => self.port.write_request_to_send(high),
+        };
+        result.map_err(|error| {
+            format!(
+                "当前串口驱动不支持控制 {}：{}。可在 FlyMcu 兼容模式中改为“不使用 RTS 和 DTR”。",
+                match line {
+                    Line::Dtr => "DTR",
+                    Line::Rts => "RTS",
+                },
+                error
+            )
+        })
+    }
+
+    fn enter_bootloader(&mut self) -> Result<(), String> {
+        if let Some((line, active)) = self.mode.isp_control() {
+            self.set_line(line, active)?;
+        }
+        if let Some((line, active)) = self.mode.reset_control() {
+            self.set_line(line, active)?;
+            thread::sleep(Duration::from_millis(100));
+            self.set_line(line, !active)?;
+            thread::sleep(Duration::from_millis(100));
+        } else {
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    fn leave_bootloader(&mut self) -> Result<(), String> {
+        if let Some((line, active)) = self.mode.isp_control() {
+            self.set_line(line, !active)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn sync(&mut self, cancel: &AtomicBool) -> Result<(), String> {
+        for _ in 0..12 {
+            check_cancel(cancel)?;
+            self.write_all(&[SYNC], cancel)?;
+            match self.wait_byte(Duration::from_millis(600), cancel)? {
+                Some(ACK) => return Ok(()),
+                Some(NACK) => {
+                    thread::sleep(Duration::from_millis(30));
+                }
+                Some(_) | None => {
+                    thread::sleep(Duration::from_millis(30));
+                }
+            }
+        }
+        Err(
+            "连接超时：未收到 STM32 BootLoader 的 ACK。请检查 DTR/RTS 模式、BOOT0/BOOT1、串口和波特率。"
+                .into(),
+        )
+    }
+
+    fn write_all(&mut self, data: &[u8], cancel: &AtomicBool) -> Result<(), String> {
+        let mut offset = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while offset < data.len() {
+            check_cancel(cancel)?;
+            if Instant::now() >= deadline {
+                return Err("串口发送超时。".into());
+            }
+            match self.port.write(&data[offset..]) {
+                Ok(0) => return Err("串口发送失败：写入 0 字节。".into()),
+                Ok(written) => offset += written,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(format!("串口发送失败：{}", error)),
+            }
+        }
+        Ok(())
+    }
+
+    fn wait_byte(&mut self, timeout: Duration, cancel: &AtomicBool) -> Result<Option<u8>, String> {
+        let deadline = Instant::now() + timeout;
+        let mut byte = [0u8; 1];
+        loop {
+            check_cancel(cancel)?;
+            match self.port.read(&mut byte) {
+                Ok(1) => return Ok(Some(byte[0])),
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(format!("读取 STM32 响应失败：{}", error)),
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn read_exact(
+        &mut self,
+        length: usize,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        let deadline = Instant::now() + timeout;
+        let mut output = Vec::with_capacity(length);
+        while output.len() < length {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!(
+                    "读取 STM32 响应超时：需要 {} 字节，只收到 {} 字节。",
+                    length,
+                    output.len()
+                ));
+            }
+            let Some(byte) = self.wait_byte(remaining, cancel)? else {
+                return Err(format!(
+                    "读取 STM32 响应超时：需要 {} 字节，只收到 {} 字节。",
+                    length,
+                    output.len()
+                ));
+            };
+            output.push(byte);
+        }
+        Ok(output)
+    }
+
+    fn wait_ack(
+        &mut self,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        action: &str,
+    ) -> Result<(), String> {
+        match self.wait_byte(timeout, cancel)? {
+            Some(ACK) => Ok(()),
+            Some(NACK) => Err(format!("{}：STM32 返回 NACK。", action)),
+            Some(other) => Err(format!("{}：收到未识别响应 0x{:02X}。", action, other)),
+            None => Err(format!("{}：等待 STM32 ACK 超时。", action)),
+        }
+    }
+
+    fn send_command(
+        &mut self,
+        command: u8,
+        cancel: &AtomicBool,
+        action: &str,
+    ) -> Result<(), String> {
+        self.write_all(&[command, !command], cancel)?;
+        self.wait_ack(Duration::from_secs(3), cancel, action)
+    }
+
+    fn send_address(
+        &mut self,
+        address: u32,
+        cancel: &AtomicBool,
+        action: &str,
+    ) -> Result<(), String> {
+        let bytes = address.to_be_bytes();
+        let checksum = xor_bytes(&bytes);
+        let mut frame = Vec::with_capacity(5);
+        frame.extend_from_slice(&bytes);
+        frame.push(checksum);
+        self.write_all(&frame, cancel)?;
+        self.wait_ack(Duration::from_secs(3), cancel, action)
+    }
+
+    fn get_version(&mut self, cancel: &AtomicBool) -> Result<f32, String> {
+        self.send_command(CMD_GET_VERSION, cancel, "读取 BootLoader 版本")?;
+        let version = self.read_exact(1, Duration::from_secs(3), cancel)?[0];
+        self.wait_ack(Duration::from_secs(3), cancel, "读取 BootLoader 版本")?;
+        Ok(version as f32 / 10.0)
+    }
+
+    fn get_pid(&mut self, cancel: &AtomicBool) -> Result<u16, String> {
+        self.send_command(CMD_GET_ID, cancel, "读取芯片 PID")?;
+        let length = self.read_exact(1, Duration::from_secs(3), cancel)?[0] as usize + 1;
+        let bytes = self.read_exact(length, Duration::from_secs(3), cancel)?;
+        self.wait_ack(Duration::from_secs(3), cancel, "读取芯片 PID")?;
+        if bytes.len() < 2 {
+            return Err(format!("芯片 PID 长度异常：收到 {} 字节。", bytes.len()));
+        }
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn mass_erase(&mut self, family: &Family, cancel: &AtomicBool) -> Result<(), String> {
+        let command = match family {
+            Family::F1 => CMD_ERASE,
+            Family::F4 => CMD_EXTENDED_ERASE,
+        };
+        self.send_command(command, cancel, "全片擦除")?;
+        self.write_all(&[0xFF, 0xFF], cancel)?;
+        match self.wait_ack(Duration::from_secs(120), cancel, "全片擦除") {
+            Ok(()) => Ok(()),
+            Err(error) if error.contains("NACK") => Err(
+                "全片擦除：STM32 返回 NACK。若芯片启用了读保护（RDP）或写保护（WRP），请先用原版 FlyMcu 或 STM32CubeProgrammer 解除保护。"
+                    .into(),
+            ),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn readout_unprotect(&mut self, cancel: &AtomicBool) -> Result<(), String> {
+        if let Err(error) = self.send_command(CMD_READOUT_UNPROTECT, cancel, "解除读保护") {
+            return Err(if error.contains("NACK") {
+                "解除读保护：STM32 返回 NACK。若芯片处于 RDP Level 2（0xCC），该保护不可解除；也可能是不支持 0x92 命令。"
+                    .into()
+            } else {
+                error
+            });
+        }
+        match self.wait_ack(Duration::from_secs(120), cancel, "解除读保护并全片擦除") {
+            Ok(()) => Ok(()),
+            Err(error) if error.contains("NACK") => {
+                Err("解除读保护：芯片未接受 0x92 命令或处于不可解除的 RDP Level 2（0xCC）。".into())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_memory(
+        &mut self,
+        address: u32,
+        length: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        let mut output = Vec::with_capacity(length);
+        let mut remaining = length;
+        let mut current_address = address;
+        while remaining > 0 {
+            check_cancel(cancel)?;
+            let chunk = remaining.min(256);
+            self.send_command(CMD_READ_MEMORY, cancel, "读取 STM32 内存")?;
+            self.send_address(current_address, cancel, "读取 STM32 内存")?;
+            let count = (chunk - 1) as u8;
+            self.write_all(&[count, !count], cancel)?;
+            self.wait_ack(Duration::from_secs(3), cancel, "读取 STM32 内存")?;
+            let bytes = self.read_exact(chunk, Duration::from_secs(8), cancel)?;
+            output.extend_from_slice(&bytes);
+            remaining -= chunk;
+            current_address = current_address.wrapping_add(chunk as u32);
+        }
+        Ok(output)
+    }
+
+    fn read_u16(&mut self, address: u32, cancel: &AtomicBool) -> Result<u32, String> {
+        let bytes = self.read_memory(address, 2, cancel)?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]) as u32)
+    }
+
+    fn write_memory(
+        &mut self,
+        address: u32,
+        data: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if data.len() > 256 {
+            return Err("内部错误：STM32 写入块超过 256 字节。".into());
+        }
+        if address % 4 != 0 || data.len() % 4 != 0 {
+            return Err("STM32 系统 BootLoader 写入要求地址和长度按 4 字节对齐。".into());
+        }
+        self.send_command(CMD_WRITE_MEMORY, cancel, "写入 STM32 FLASH")?;
+        self.send_address(address, cancel, "写入 STM32 FLASH")?;
+        let count = (data.len() - 1) as u8;
+        self.write_all(&[count, !count], cancel)?;
+        self.wait_ack(Duration::from_secs(3), cancel, "写入 STM32 FLASH")?;
+        let mut frame = Vec::with_capacity(data.len() + 1);
+        frame.extend_from_slice(data);
+        frame.push(xor_bytes(data));
+        self.write_all(&frame, cancel)?;
+        self.wait_ack(Duration::from_secs(10), cancel, "写入 STM32 FLASH")
+    }
+
+    fn go(&mut self, address: u32, cancel: &AtomicBool) -> Result<(), String> {
+        self.send_command(CMD_GO, cancel, "运行用户程序")?;
+        self.send_address(address, cancel, "运行用户程序")
+    }
+}
+
+fn xor_bytes(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(0u8, |acc, byte| acc ^ byte)
+}
+
+#[derive(Debug)]
+struct FirmwareImage {
+    file_name: String,
+    start: u32,
+    data: Vec<u8>,
+}
+
+fn load_firmware(path: &Path) -> Result<FirmwareImage, String> {
+    let bytes =
+        fs::read(path).map_err(|error| format!("无法读取固件 {}：{}", path.display(), error))?;
+    if bytes.is_empty() {
+        return Err("固件文件大小为 0。".into());
+    }
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "firmware".into());
+    let extension = path
+        .extension()
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let image = match extension.as_str() {
+        "hex" => parse_intel_hex(&bytes)?,
+        "s19" | "srec" | "mot" => parse_s_records(&bytes)?,
+        "bin" => FirmwareImage {
+            file_name: file_name.clone(),
+            start: STM32_FLASH_BASE,
+            data: bytes,
+        },
+        _ => {
+            let trimmed = bytes
+                .iter()
+                .copied()
+                .find(|byte| !byte.is_ascii_whitespace());
+            match trimmed {
+                Some(b':') => parse_intel_hex(&bytes)?,
+                Some(b'S') => parse_s_records(&bytes)?,
+                _ => FirmwareImage {
+                    file_name: file_name.clone(),
+                    start: STM32_FLASH_BASE,
+                    data: bytes,
+                },
+            }
+        }
+    };
+    Ok(FirmwareImage { file_name, ..image })
+}
+
+fn parse_intel_hex(bytes: &[u8]) -> Result<FirmwareImage, String> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| "Intel HEX 文件不是有效文本。".to_string())?;
+    let mut upper = 0u32;
+    let mut segment = 0u32;
+    let mut segments = Vec::<(u32, Vec<u8>)>::new();
+    let mut saw_eof = false;
+
+    for (line_number, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(record) = line.strip_prefix(':') else {
+            return Err(format!("Intel HEX 第 {} 行缺少冒号。", line_number + 1));
+        };
+        let record = decode_hex(record)
+            .map_err(|error| format!("Intel HEX 第 {} 行：{}", line_number + 1, error))?;
+        if record.len() < 5 {
+            return Err(format!("Intel HEX 第 {} 行长度不足。", line_number + 1));
+        }
+        let count = record[0] as usize;
+        if record.len() != count + 5 {
+            return Err(format!(
+                "Intel HEX 第 {} 行长度与字节计数不一致。",
+                line_number + 1
+            ));
+        }
+        if record.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) != 0 {
+            return Err(format!("Intel HEX 第 {} 行校验和错误。", line_number + 1));
+        }
+        let offset = u16::from_be_bytes([record[1], record[2]]) as u32;
+        let record_type = record[3];
+        let data = &record[4..4 + count];
+        match record_type {
+            0x00 => {
+                if !data.is_empty() {
+                    segments.push((upper + segment + offset, data.to_vec()));
+                }
+            }
+            0x01 => {
+                saw_eof = true;
+                break;
+            }
+            0x02 => {
+                if data.len() != 2 {
+                    return Err(format!(
+                        "Intel HEX 第 {} 行扩展段地址长度错误。",
+                        line_number + 1
+                    ));
+                }
+                segment = (u16::from_be_bytes([data[0], data[1]]) as u32) << 4;
+            }
+            0x04 => {
+                if data.len() != 2 {
+                    return Err(format!(
+                        "Intel HEX 第 {} 行扩展线性地址长度错误。",
+                        line_number + 1
+                    ));
+                }
+                upper = (u16::from_be_bytes([data[0], data[1]]) as u32) << 16;
+                segment = 0;
+            }
+            0x03 | 0x05 => {}
+            other => {
+                return Err(format!(
+                    "Intel HEX 第 {} 行包含不支持的记录类型 0x{:02X}。",
+                    line_number + 1,
+                    other
+                ));
+            }
+        }
+    }
+    if !saw_eof {
+        return Err("Intel HEX 文件缺少 EOF 记录。".into());
+    }
+    dense_image("固件", segments)
+}
+
+fn parse_s_records(bytes: &[u8]) -> Result<FirmwareImage, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "S-Record 文件不是有效文本。".to_string())?;
+    let mut segments = Vec::<(u32, Vec<u8>)>::new();
+    for (line_number, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !line.starts_with('S') || line.len() < 4 {
+            return Err(format!("S-Record 第 {} 行格式错误。", line_number + 1));
+        }
+        let record_type = &line[1..2];
+        let record = decode_hex(&line[2..])
+            .map_err(|error| format!("S-Record 第 {} 行：{}", line_number + 1, error))?;
+        if record.is_empty() {
+            return Err(format!("S-Record 第 {} 行为空。", line_number + 1));
+        }
+        let count = record[0] as usize;
+        if record.len() != count + 1 {
+            return Err(format!(
+                "S-Record 第 {} 行长度与字节计数不一致。",
+                line_number + 1
+            ));
+        }
+        if record.iter().fold(0u32, |sum, byte| sum + *byte as u32) & 0xFF != 0xFF {
+            return Err(format!("S-Record 第 {} 行校验和错误。", line_number + 1));
+        }
+        let (address_length, has_data) = match record_type {
+            "1" => (2, true),
+            "2" => (3, true),
+            "3" => (4, true),
+            "0" | "5" | "6" | "7" | "8" | "9" => (0, false),
+            other => {
+                return Err(format!(
+                    "S-Record 第 {} 行包含不支持的类型 {}。",
+                    line_number + 1,
+                    other
+                ));
+            }
+        };
+        if !has_data {
+            continue;
+        }
+        if record.len() < address_length + 2 {
+            return Err(format!(
+                "S-Record 第 {} 行地址或数据不完整。",
+                line_number + 1
+            ));
+        }
+        let mut address = 0u32;
+        for byte in &record[1..1 + address_length] {
+            address = (address << 8) | *byte as u32;
+        }
+        let data_start = 1 + address_length;
+        let data_end = record.len() - 1;
+        if data_end > data_start {
+            segments.push((address, record[data_start..data_end].to_vec()));
+        }
+    }
+    if segments.is_empty() {
+        return Err("S-Record 文件不包含可烧录数据。".into());
+    }
+    dense_image("固件", segments)
+}
+
+fn dense_image(
+    file_name: &str,
+    mut segments: Vec<(u32, Vec<u8>)>,
+) -> Result<FirmwareImage, String> {
+    if segments.is_empty() {
+        return Err(format!("{}不包含可烧录数据。", file_name));
+    }
+    segments.sort_by_key(|(address, _)| *address);
+    let start = segments[0].0;
+    let end = segments
+        .iter()
+        .map(|(address, data)| address.saturating_add(data.len() as u32))
+        .max()
+        .unwrap_or(start);
+    let span = end.saturating_sub(start) as usize;
+    if span > MAX_FIRMWARE_SPAN {
+        return Err(format!("固件地址跨度过大（{} 字节），拒绝载入。", span));
+    }
+    let mut data = vec![0xFFu8; span];
+    for (address, bytes) in segments {
+        let offset = address.saturating_sub(start) as usize;
+        data[offset..offset + bytes.len()].copy_from_slice(&bytes);
+    }
+    Ok(FirmwareImage {
+        file_name: file_name.into(),
+        start,
+        data,
+    })
+}
+
+fn decode_hex(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) {
+        return Err("十六进制字符数量不是偶数。".into());
+    }
+    let bytes = text.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let high = decode_nibble(pair[0])
+            .ok_or_else(|| format!("非法十六进制字符 '{}'。", pair[0] as char))?;
+        let low = decode_nibble(pair[1])
+            .ok_or_else(|| format!("非法十六进制字符 '{}'。", pair[1] as char))?;
+        output.push((high << 4) | low);
+    }
+    Ok(output)
+}
+
+fn decode_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_isp_mode_maps_all_thirteen_flymcu_options() {
+        assert_eq!(ResetIspMode::ALL.len(), 13);
+        assert_eq!(
+            ResetIspMode::default(),
+            ResetIspMode::ResetDtrHighIspRtsHigh
+        );
+        assert_eq!(
+            ResetIspMode::from_index(12),
+            ResetIspMode::ResetRtsHighIspDtrHigh
+        );
+        assert_eq!(
+            ResetIspMode::ResetDtrLowIspRtsHigh.reset_control(),
+            Some((Line::Dtr, false))
+        );
+        assert_eq!(
+            ResetIspMode::ResetDtrLowIspRtsHigh.isp_control(),
+            Some((Line::Rts, true))
+        );
+        assert_eq!(ResetIspMode::None.reset_control(), None);
+        for mode in ResetIspMode::ALL {
+            let label = mode.label();
+            if mode != ResetIspMode::None {
+                assert!(label.contains("电平"), "label lost level wording: {label}");
+            }
+            if mode.isp_control().is_some() {
+                assert!(
+                    label.contains("BootLoader"),
+                    "label lost BootLoader wording: {label}"
+                );
+            }
+        }
+        assert_eq!(
+            ResetIspMode::default().label(),
+            "DTR 高电平复位，RTS 高电平进 BootLoader"
+        );
+    }
+
+    #[test]
+    fn intel_hex_parser_handles_extended_linear_address() {
+        let hex = concat!(
+            ":020000040800F2\n",
+            ":0400000001020304F2\n",
+            ":00000001FF\n"
+        );
+        let image = parse_intel_hex(hex.as_bytes()).unwrap();
+        assert_eq!(image.start, 0x0800_0000);
+        assert_eq!(image.data, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn intel_hex_parser_fills_address_gaps_with_erased_value() {
+        let hex = concat!(
+            ":020000040800F2\n",
+            ":02000000AABB99\n",
+            ":020008001122C3\n",
+            ":00000001FF\n"
+        );
+        let image = parse_intel_hex(hex.as_bytes()).unwrap();
+        assert_eq!(image.data.len(), 10);
+        assert_eq!(&image.data[..2], &[0xAA, 0xBB]);
+        assert!(image.data[2..8].iter().all(|byte| *byte == 0xFF));
+        assert_eq!(&image.data[8..], &[0x11, 0x22]);
+    }
+
+    #[test]
+    fn s_record_parser_reads_s1_data() {
+        let srec = "S107080001020304E6\n";
+        let image = parse_s_records(srec.as_bytes()).unwrap();
+        assert_eq!(image.start, 0x0800);
+        assert_eq!(image.data, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn option_bytes_match_flymcu_default_values() {
+        assert_eq!(
+            default_f1_option_bytes(),
+            [
+                0xA5, 0x5A, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00,
+                0xFF, 0x00
+            ]
+        );
+    }
+
+    #[test]
+    fn v2188_f4_revision_uses_correct_address_and_unprotect_sequence() {
+        assert_eq!(F4_OPTION_BYTES, 0x1FFF_C000);
+        assert_eq!(CMD_READOUT_UNPROTECT, 0x92);
+
+        let protected_f4 = DeviceInfo {
+            family: Family::F4,
+            flash_size_kb: 1024,
+            option_address: F4_OPTION_BYTES,
+            read_protected: true,
+        };
+        let protected_f1 = DeviceInfo {
+            family: Family::F1,
+            flash_size_kb: 512,
+            option_address: F1_OPTION_BYTES,
+            read_protected: true,
+        };
+        let unlocked_f4 = DeviceInfo {
+            read_protected: false,
+            ..protected_f4
+        };
+        assert!(protected_f4.needs_f4_unprotect());
+        assert!(!protected_f1.needs_f4_unprotect());
+        assert!(!unlocked_f4.needs_f4_unprotect());
+    }
+}
