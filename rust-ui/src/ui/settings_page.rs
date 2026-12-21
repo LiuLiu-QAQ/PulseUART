@@ -346,7 +346,7 @@ impl PulseUartApp {
             .border_color(card_border)
             .bg(cx.theme().muted.opacity(0.6))
             .child(
-                pill_btn(("set-proto", 1), "STM32 ISP / FlyMcu".into(), wired_proto == 1)
+                pill_btn(("set-proto", 1), "STM32 ISP（AN3155）".into(), wired_proto == 1)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.settings.wired_protocol = 1;
                         this.settings.save();

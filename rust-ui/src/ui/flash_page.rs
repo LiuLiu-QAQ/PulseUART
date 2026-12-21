@@ -721,7 +721,7 @@ impl PulseUartApp {
                         .text_color(muted)
                         .child("8E1 自动同步 0x7F；兼容 STM32F1 / F2 / F4 系统 BootLoader")
                         .child("F2/F4 检测到 RDP Level 1 时自动执行 0x92 恢复并重新同步；Level 2（0xCC）会提前拦截。")
-                        .child("支持导入原版 FlyMcu2188Config.ini 参数，并在“烧录历史”页查看 ProgramLogs.txt。"),
+                        .child("支持导入兼容的 FlyMcu INI 参数，并在“烧录历史”页查看 ProgramLogs.txt。"),
                 )
                 .into_any_element(),
             IspSubTab::Options => {
@@ -861,7 +861,7 @@ impl PulseUartApp {
                         .border_1()
                         .border_color(cx.theme().border)
                         .child(div().text_xs().font_semibold().child("全片擦除（F1: 0x43 / F2,F4: 0x44）"))
-                        .child(div().text_xs().text_color(muted).child("清空全部主 FLASH。若 F2/F4 处于 RDP Level 1，将自动走 V0.2188 的 0x92 恢复流程。"))
+                        .child(div().text_xs().text_color(muted).child("清空全部主 FLASH。若 F2/F4 处于 RDP Level 1，将按 ST AN3155 执行 0x92 恢复与重同步。"))
                         .child(
                             Button::new("prot-erase")
                                 .outline()
@@ -1041,7 +1041,7 @@ impl PulseUartApp {
                                 div()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child("FlyMcu V0.2188 全功能兼容 · USART ISP"),
+                                    .child("ST AN3155 · USART 系统 BootLoader"),
                             ),
                     )
                     .child(div().flex_1())
@@ -1170,7 +1170,7 @@ impl PulseUartApp {
             ))
             .child(self.render_flash_output_card(
                 "STM32 ISP 进度",
-                "FlyMcu V0.2188 兼容 · 0x7F 同步 · 8E1 · F1/F2/F4",
+                "ST AN3155 · 0x7F 同步 · 8E1 · F1/F2/F4",
                 "块",
                 cx,
             ))

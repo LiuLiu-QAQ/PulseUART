@@ -480,7 +480,7 @@ fn read_device_info(
     let pid = link.get_pid(cancel)?;
     let Some((family, model, fallback_kb)) = detect_family(pid) else {
         return Err(format!(
-            "未识别的 STM32 PID 0x{:04X}；FlyMcu 兼容模式当前支持 STM32F1 / F2 / F4。",
+            "未识别的 STM32 PID 0x{:04X}；当前 STM32 ISP 模式支持 STM32F1 / F2 / F4。",
             pid
         ));
     };
@@ -545,7 +545,7 @@ fn read_device_info(
                 log(
                     events,
                     format!(
-                        "读保护状态：{} Level 1（RDP = 0x{:02X}，将按 V0.2188 流程执行 0x92 恢复并重同步）。",
+                        "读保护状态：{} Level 1（RDP = 0x{:02X}，将按 ST AN3155 执行 0x92 恢复并重同步）。",
                         family.tag(),
                         rdp_byte
                     ),
@@ -598,7 +598,7 @@ fn erase_device(
         log(
             events,
             format!(
-                "检测到 {} 读保护（Level 1）：按 FlyMcu V0.2188 流程执行 READOUT_UNPROTECT (0x92)…",
+                "检测到 {} 读保护（Level 1）：按 ST AN3155 执行 READOUT_UNPROTECT (0x92)…",
                 info.family.tag()
             ),
         );
@@ -892,7 +892,7 @@ impl IspLink {
         };
         result.map_err(|error| {
             format!(
-                "当前串口驱动不支持控制 {}：{}。可在 FlyMcu 兼容模式中改为“不使用 RTS 和 DTR”。",
+                "当前串口驱动不支持控制 {}：{}。可改为“不使用 RTS 和 DTR”。",
                 match line {
                     Line::Dtr => "DTR",
                     Line::Rts => "RTS",

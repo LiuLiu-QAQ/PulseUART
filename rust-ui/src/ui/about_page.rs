@@ -747,10 +747,10 @@ impl PulseUartApp {
                     .child(feature_card(
                         "有线烧录",
                         vec![
-                            "FlyMcu V0.2188 全功能兼容（F1 / F2 / F4）",
+                            "STM32 系统 BootLoader（AN3155，F1 / F2 / F4）",
                             "基础编程 / 选项字节 / 保护与恢复 / 烧录历史",
                             "0x73 解除写保护、0x82/0x92 读保护与自动重同步",
-                            "支持导入 FlyMcu2188Config.ini 与 ProgramLogs.txt",
+                            "支持导入兼容 INI 配置与查看烧录历史日志",
                         ],
                         cx,
                     ))
@@ -785,7 +785,7 @@ impl PulseUartApp {
                             .text_xs()
                             .text_color(muted)
                             .child(
-                                "有线页默认兼容 FlyMcu V0.2188 的 STM32F1/F2/F4 系统 BootLoader 流程，并包含新版读保护恢复与重同步逻辑；同时保留兼容 WHEELTEC 协议的有线 / 无线 IAP 模式。固件是否适用仍取决于开发板和 BootLoader，请先使用对应板型的官方固件验证。",
+                                "有线页默认基于公开 ST AN3155 规范实现 STM32F1/F2/F4 系统 BootLoader 流程，支持常见的 DTR/RTS 复位组合与读保护恢复重同步；同时保留兼容 WHEELTEC 协议的有线 / 无线 IAP 模式。固件是否适用仍取决于开发板和 BootLoader，请先使用对应板型的固件验证。",
                             ),
                     )
                     .child(

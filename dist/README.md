@@ -29,7 +29,7 @@
   <img src="docs/images/preview-debug-light.png" alt="PulseUART 串口调试主界面" width="100%">
 </picture>
 
-PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日志采集、实时筛选、命令发送、STM32 系统 BootLoader（FlyMcu V0.2188 兼容）有线烧录与蓝牙/Wi-Fi 无线烧录整合进单个无控制台黑框的便携 EXE 中。
+PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日志采集、实时筛选、命令发送、STM32 系统 BootLoader（ST AN3155 USART ISP）有线烧录与蓝牙/Wi-Fi 无线烧录整合进单个无控制台黑框的便携 EXE 中。
 
 ---
 
@@ -53,7 +53,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 | --- | --- |
 | **串口调试** | 自动枚举 COM 口并显示设备名；支持 5/6/7/8 数据位、None/Odd/Even 校验、1/2 停止位、RTS/CTS 与 XON/XOFF 流控；任务管理器风格 RX/TX 速率网格图、可拖拽分栏、快捷指令收藏与 TXT/CSV 导出 |
 | **日志与筛选** | 毫秒级时间戳、UTF-8 / GB18030(GBK)、ANSI 去色与控制符转义、空闲断行、16 字节 HEX、同步保存 `.bin`；支持包含 / 排除 / 正则实时筛选，磁盘日志始终完整 |
-| **有线烧录** | 默认兼容 **FlyMcu V0.2188**（STM32F1 / F2 / F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、INI 导入、读 FLASH；保留兼容 **WHEELTEC IAP** 协议的模式 |
+| **有线烧录** | 默认基于公开 **ST AN3155** 规范（STM32F1 / F2 / F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、兼容 INI 导入、读 FLASH；保留兼容 **WHEELTEC IAP** 协议的模式 |
 | **无线烧录** | 复用 Windows 已配对的蓝牙 SPP 传出 COM 口（避免双连接冲突），或通过 Wi-Fi TCP 直连；异步线程隔离，EOF 快速失败，显示耗时、重试与丢包率 |
 | **轻量体验** | 单文件约 15 MB、空闲内存约 20–22 MB（私有工作集）、无控制台黑框；高危烧录操作二次确认 |
 
@@ -61,7 +61,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 
 ## 界面预览
 
-### 有线烧录（FlyMcu V0.2188 兼容）
+### 有线烧录（STM32 系统 BootLoader · AN3155）
 支持基础编程、选项字节、保护与恢复及烧录历史四个子标签。
 
 <img src="docs/images/preview-wired-flash.png" alt="PulseUART 有线烧录界面" width="100%">
@@ -121,11 +121,11 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 </details>
 
 <details>
-<summary><b>有线烧录：STM32 系统 BootLoader（FlyMcu V0.2188）</b></summary>
+<summary><b>有线烧录：STM32 系统 BootLoader（ST AN3155）</b></summary>
 
 - 面向 STM32F1 / F2 / F4 芯片自带 USART 系统存储器 BootLoader（固定 `8E1`），支持 Intel HEX、BIN（默认 `0x08000000`）、S19/SREC。
-- 完整覆盖 FlyMcu 的 13 种 DTR/RTS 复位与进 BootLoader 组合，以及 `600` – `460800` 常用波特率。
-- 已合入 **FlyMcu V0.2188**（2023-04-01）对 STM32F4 选项字节地址 `0x1FFFC000` 及读保护恢复流程的修订；读器件、全片擦除（`0x43`/`0x44`）、解除写保护（`0x73`）、读保护/恢复（`0x82`/`0x92`）、读 FLASH 与 F1 选项字节均已集成。
+- 提供 13 种常见 DTR/RTS 复位与进 BootLoader 电路组合，以及 `600` – `460800` 常用波特率。
+- 支持 STM32F4 选项字节地址 `0x1FFFC000` 与读保护恢复重同步；读器件、全片擦除（`0x43`/`0x44`）、解除写保护（`0x73`）、读保护/恢复（`0x82`/`0x92`）、读 FLASH 与 F1 选项字节均已集成，并可导入兼容的 FlyMcu INI 配置。
 - **范围说明**：未包含 RamIsp、连续换片、增量序列号、代码反拷贝、STM8/NXP/MSP430 及商业注册模块；F4 跳过自动写入 F1 默认选项字节属于安全保护。
 
 </details>
@@ -163,7 +163,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 - **打开串口后板子重启**：多数 STM32 开发板 DTR 电路在打开串口时触发复位，属硬件行为。
 - **蓝牙打开慢或失败**：优先选用 Windows 的 **传出（Outgoing）** COM 口并关闭适配器省电。
 - **中文乱码 / 断行过碎**：编码切至 `GB18030`，空闲断行调大至 `500 ms` 或 `1000 ms`。
-- **FlyMcu 连接超时或校验失败**：确认 TX/RX 交叉接 PA10/PA9（`8E1`），尝试其他 DTR/RTS 组合或降回 `115200` / `57600`；Level 2（`RDP=0xCC`）不可解除。
+- **STM32 ISP 连接超时或校验失败**：确认 TX/RX 交叉接 PA10/PA9（`8E1`），尝试其他 DTR/RTS 组合或降回 `115200` / `57600`；Level 2（`RDP=0xCC`）不可解除。
 
 </details>
 
@@ -194,7 +194,7 @@ PulseUART/
 │   │   ├── backend.rs      串口线程、日志解析、筛选与有界队列
 │   │   ├── model.rs        配置迁移、INI 解析与 ProgramLogs 懒创建
 │   │   ├── flash.rs        兼容 WHEELTEC 的 BootLoader / IAP 协议
-│   │   └── stm_isp.rs      STM32 系统 BootLoader ISP（FlyMcu V0.2188 兼容）
+│   │   └── stm_isp.rs      STM32 系统 BootLoader ISP（ST AN3155）
 │   ├── assets/             V4 应用图标、头像与自适应浅/深色名片 SVG
 │   └── build.ps1           Release 构建、测试与 dist 打包脚本
 ├── docs/images/            README 无黑边实机截图

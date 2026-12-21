@@ -473,7 +473,7 @@ impl PulseUartApp {
         );
         let wired_protocol_select = make_select(
             vec![
-                "STM32 系统 BootLoader（FlyMcu 兼容）".into(),
+                "STM32 系统 BootLoader（AN3155）".into(),
                 "BootLoader / IAP（WHEELTEC 兼容）".into(),
             ],
             wired_protocol_label_index(settings.wired_protocol),
@@ -1853,9 +1853,9 @@ impl PulseUartApp {
         let start_dir = std::path::Path::new(&self.settings.export_dir).to_path_buf();
         cx.spawn(async move |this, cx| {
             let Some(handle) = rfd::AsyncFileDialog::new()
-                .set_title("导入 FlyMcu 配置文件（FlyMcu2188Config.ini）")
+                .set_title("导入烧录配置 INI（兼容 FlyMcu 格式）")
                 .set_directory(start_dir)
-                .add_filter("FlyMcu INI", &["ini"])
+                .add_filter("INI 配置文件", &["ini"])
                 .pick_file()
                 .await
             else {
@@ -1919,10 +1919,10 @@ impl PulseUartApp {
                 }
                 this.settings.save();
                 if applied.is_empty() {
-                    this.push_flash_log(format!("已读取 {}，但未发现可识别的 FlyMcu 参数。", path.display()));
+                    this.push_flash_log(format!("已读取 {}，但未发现可识别的烧录配置参数。", path.display()));
                 } else {
-                    let summary = format!("已导入 FlyMcu 配置（{}）：{}", path.display(), applied.join("；"));
-                    this.flash_status = "已导入 FlyMcu 配置文件。".into();
+                    let summary = format!("已导入烧录配置（{}）：{}", path.display(), applied.join("；"));
+                    this.flash_status = "已导入烧录配置文件。".into();
                     this.error = None;
                     this.push_flash_log(summary);
                 }
@@ -3130,7 +3130,7 @@ mod tests {
     #[test]
     fn flymcu_protocol_setting_and_display_index_are_consistent() {
         assert_eq!(
-            wired_protocol_value("STM32 系统 BootLoader（FlyMcu 兼容）"),
+            wired_protocol_value("STM32 系统 BootLoader（AN3155）"),
             1
         );
         assert_eq!(wired_protocol_label_index(1), 0);
