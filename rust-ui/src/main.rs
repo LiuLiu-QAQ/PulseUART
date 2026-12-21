@@ -474,7 +474,7 @@ impl PulseUartApp {
         let wired_protocol_select = make_select(
             vec![
                 "STM32 系统 BootLoader（FlyMcu 兼容）".into(),
-                "WHEELTEC BootLoader / IAP".into(),
+                "BootLoader / IAP（WHEELTEC 兼容）".into(),
             ],
             wired_protocol_label_index(settings.wired_protocol),
             window,
@@ -2018,7 +2018,7 @@ impl PulseUartApp {
         self.error = None;
         self.push_flash_log(status.as_ref());
         self.active_flash_target = match &request.transport {
-            FlashTransport::Serial { port_name, baud } => format!("WHEELTEC {port_name}@{baud}"),
+            FlashTransport::Serial { port_name, baud } => format!("IAP {port_name}@{baud}"),
             FlashTransport::Tcp { host, port } => format!("WIFI {host}:{port}"),
         };
         self.active_flash_detail = request.firmware_path.clone();
@@ -3134,7 +3134,7 @@ mod tests {
             1
         );
         assert_eq!(wired_protocol_label_index(1), 0);
-        assert_eq!(wired_protocol_value("WHEELTEC BootLoader / IAP"), 0);
+        assert_eq!(wired_protocol_value("BootLoader / IAP（WHEELTEC 兼容）"), 0);
         assert_eq!(wired_protocol_label_index(0), 1);
     }
 

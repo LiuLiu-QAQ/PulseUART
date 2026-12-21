@@ -785,7 +785,7 @@ impl PulseUartApp {
                             .text_xs()
                             .text_color(muted)
                             .child(
-                                "有线页默认兼容 FlyMcu V0.2188 的 STM32F1/F2/F4 系统 BootLoader 流程，并包含新版读保护恢复与重同步逻辑；同时保留 WHEELTEC 有线 / 无线 BootLoader。固件是否适用仍取决于开发板和 BootLoader，请先使用对应板型的官方固件验证。",
+                                "有线页默认兼容 FlyMcu V0.2188 的 STM32F1/F2/F4 系统 BootLoader 流程，并包含新版读保护恢复与重同步逻辑；同时保留兼容 WHEELTEC 协议的有线 / 无线 IAP 模式。固件是否适用仍取决于开发板和 BootLoader，请先使用对应板型的官方固件验证。",
                             ),
                     )
                     .child(

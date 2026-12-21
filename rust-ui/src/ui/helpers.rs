@@ -229,7 +229,7 @@ pub(crate) fn validate_firmware_path(
             .extension()
             .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("bin"))
     {
-        return Err("WHEELTEC 有线/无线 BootLoader 模式仅支持 .bin 固件。".into());
+        return Err("兼容 WHEELTEC 的有线/无线 IAP 模式仅支持 .bin 固件。".into());
     }
     let metadata =
         std::fs::metadata(path).map_err(|error| format!("无法读取固件文件：{}", error))?;

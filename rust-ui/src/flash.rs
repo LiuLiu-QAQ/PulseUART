@@ -150,7 +150,7 @@ fn run_flash(
     link.write_all_bytes(b"boot", cancel)?;
     if !wait_for_specific(&mut link, HAND_C, Duration::from_secs(3), cancel)? {
         return Err(
-            "BootLoader 未返回握手字符 C。请确认设备已进入 WHEELTEC BootLoader 且串口参数正确。"
+            "BootLoader 未返回握手字符 C。请确认设备已进入兼容的 BootLoader（如 WHEELTEC IAP）且串口参数正确。"
                 .into(),
         );
     }

@@ -53,7 +53,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 | --- | --- |
 | **串口调试** | 自动枚举 COM 口并显示设备名；支持 5/6/7/8 数据位、None/Odd/Even 校验、1/2 停止位、RTS/CTS 与 XON/XOFF 流控；任务管理器风格 RX/TX 速率网格图、可拖拽分栏、快捷指令收藏与 TXT/CSV 导出 |
 | **日志与筛选** | 毫秒级时间戳、UTF-8 / GB18030(GBK)、ANSI 去色与控制符转义、空闲断行、16 字节 HEX、同步保存 `.bin`；支持包含 / 排除 / 正则实时筛选，磁盘日志始终完整 |
-| **有线烧录** | 默认兼容 **FlyMcu V0.2188**（STM32F1 / F2 / F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、INI 导入、读 FLASH；保留 **WHEELTEC IAP** 模式 |
+| **有线烧录** | 默认兼容 **FlyMcu V0.2188**（STM32F1 / F2 / F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、INI 导入、读 FLASH；保留兼容 **WHEELTEC IAP** 协议的模式 |
 | **无线烧录** | 复用 Windows 已配对的蓝牙 SPP 传出 COM 口（避免双连接冲突），或通过 Wi-Fi TCP 直连；异步线程隔离，EOF 快速失败，显示耗时、重试与丢包率 |
 | **轻量体验** | 单文件约 15 MB、空闲内存约 20–22 MB（私有工作集）、无控制台黑框；高危烧录操作二次确认 |
 
@@ -131,9 +131,9 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 </details>
 
 <details>
-<summary><b>WHEELTEC 协议与蓝牙防卡死</b></summary>
+<summary><b>兼容 WHEELTEC IAP 协议与蓝牙防卡死</b></summary>
 
-- **WHEELTEC 有线 / 蓝牙 SPP**：仅支持 `.bin`，分包可选 `2K` / `1K` / `128 bytes`，默认波特率 `256000`。
+- **兼容 WHEELTEC IAP（有线 / 蓝牙 SPP）**：仅支持 `.bin`，分包可选 `2K` / `1K` / `128 bytes`，默认波特率 `256000`。
 - **Wi-Fi TCP**：默认 `192.168.4.1:1`，连接后直接发送 `boot` 握手，超时约 5 秒。
 - **防卡死设计**：打开串口、连接取消、读写与烧录全部独立线程执行；发送走有界 `sync_channel`（8 条或 64 KB）；读超时约 100 ms、写超时约 800 ms。
 
@@ -193,7 +193,7 @@ PulseUART/
 │   │   ├── ui/             模块化界面（chrome / debug_page / flash_page / settings_page / about_page / helpers）
 │   │   ├── backend.rs      串口线程、日志解析、筛选与有界队列
 │   │   ├── model.rs        配置迁移、INI 解析与 ProgramLogs 懒创建
-│   │   ├── flash.rs        WHEELTEC BootLoader / IAP 协议
+│   │   ├── flash.rs        兼容 WHEELTEC 的 BootLoader / IAP 协议
 │   │   └── stm_isp.rs      STM32 系统 BootLoader ISP（FlyMcu V0.2188 兼容）
 │   ├── assets/             V4 应用图标、头像与自适应浅/深色名片 SVG
 │   └── build.ps1           Release 构建、测试与 dist 打包脚本

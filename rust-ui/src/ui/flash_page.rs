@@ -499,7 +499,7 @@ impl PulseUartApp {
             ))
             .child(self.render_flash_output_card(
                 "有线烧录进度",
-                "WHEELTEC BootLoader · CRC16-XMODEM",
+                "兼容 WHEELTEC IAP 协议 · CRC16-XMODEM",
                 "包",
                 cx,
             ))
