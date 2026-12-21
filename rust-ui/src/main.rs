@@ -33,7 +33,7 @@ use model::{
     AppSettings, DEBUG_SEND_H_DEFAULT, DEBUG_SEND_H_MAX, DEBUG_SEND_H_MIN,
     DEBUG_SIDEBAR_W_DEFAULT, DEBUG_SIDEBAR_W_MAX, DEBUG_SIDEBAR_W_MIN, DisplayMode, Encoding,
     FLASH_SIDEBAR_W_DEFAULT, FLASH_SIDEBAR_W_MAX, FLASH_SIDEBAR_W_MIN, FilterMode, FlowOpt,
-    ParityOpt, SendNewline, StopOpt, append_program_log, parse_flymcu_ini, program_log_path,
+    ParityOpt, SendNewline, StopOpt, append_program_log, program_log_path,
     read_program_log_lines,
 };
 use smol::Timer;
@@ -210,8 +210,6 @@ pub(crate) struct PulseUartApp {
     pub(crate) filter_input: Entity<InputState>,
     pub(crate) send_input: Entity<TextareaState>,
     pub(crate) send_interval_input: Entity<InputState>,
-    pub(crate) wifi_host_input: Entity<InputState>,
-    pub(crate) wifi_port_input: Entity<InputState>,
     pub(crate) bt_name_input: Entity<InputState>,
     pub(crate) bt_mac_input: Entity<InputState>,
     pub(crate) isp_f1_option_input: Entity<InputState>,
@@ -474,7 +472,7 @@ impl PulseUartApp {
         let wired_protocol_select = make_select(
             vec![
                 "STM32 系统 BootLoader（AN3155）".into(),
-                "BootLoader / IAP（WHEELTEC 兼容）".into(),
+                "标准 YMODEM / XMODEM（串口）".into(),
             ],
             wired_protocol_label_index(settings.wired_protocol),
             window,
@@ -519,23 +517,22 @@ impl PulseUartApp {
             cx,
         );
         let wireless_mode_select = make_select(
-            vec!["蓝牙 SPP（COM 口）".into(), "Wi-Fi（TCP）".into()],
+            vec![
+                "标准 YMODEM / XMODEM（8N1 通用）".into(),
+                "STM32 系统 BootLoader（AN3155 · 需 8E1）".into(),
+            ],
             settings.wireless_mode as usize,
             window,
             cx,
         );
         let packet_size_values = [
-            FlashPacketSize::K2,
-            FlashPacketSize::K1,
-            FlashPacketSize::K128,
+            FlashPacketSize::Ymodem1k,
+            FlashPacketSize::Xmodem1k,
+            FlashPacketSize::Xmodem128,
         ];
         let packet_size_items: Vec<String> = packet_size_values
             .iter()
-            .map(|value| match value {
-                FlashPacketSize::K2 => "2K（推荐）".into(),
-                FlashPacketSize::K1 => "1K".into(),
-                FlashPacketSize::K128 => "128 bytes".into(),
-            })
+            .map(|value| value.label().to_string())
             .collect();
         let configured_packet_size = packet_size_from_setting(settings.flash_packet_size);
         let packet_size_select = make_select(
@@ -560,16 +557,6 @@ impl PulseUartApp {
             InputState::new(window, cx)
                 .placeholder("1000")
                 .default_value(settings.send_interval_ms.to_string())
-        });
-        let wifi_host_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("192.168.4.1")
-                .default_value(settings.wifi_host.clone())
-        });
-        let wifi_port_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("1")
-                .default_value(settings.wifi_port.to_string())
         });
         let bt_name_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -886,7 +873,7 @@ impl PulseUartApp {
             window,
             |this, _, event: &SelectEvent<SearchableVec<String>>, _, cx| {
                 if let SelectEvent::Confirm(Some(label)) = event {
-                    this.settings.wireless_mode = if label.starts_with("Wi-Fi") { 1 } else { 0 };
+                    this.settings.wireless_mode = if label.starts_with("STM32") { 1 } else { 0 };
                     this.settings.save();
                     cx.notify();
                 }
@@ -897,41 +884,14 @@ impl PulseUartApp {
             window,
             |this, _, event: &SelectEvent<SearchableVec<String>>, _, cx| {
                 if let SelectEvent::Confirm(Some(label)) = event {
-                    this.settings.flash_packet_size = if label.starts_with("2K") {
+                    this.settings.flash_packet_size = if label.starts_with("YMODEM") {
                         0
-                    } else if label.starts_with("1K") {
+                    } else if label.starts_with("XMODEM-1K") {
                         1
                     } else {
                         2
                     };
                     this.settings.save();
-                    cx.notify();
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &wifi_host_input,
-            window,
-            |this, state, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.settings.wifi_host = state.read(cx).value().to_string();
-                    this.settings.save();
-                    cx.notify();
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &wifi_port_input,
-            window,
-            |this, state, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = state.read(cx).value().to_string();
-                    if let Ok(value) = text.trim().parse::<u16>()
-                        && value > 0
-                    {
-                        this.settings.wifi_port = value;
-                        this.settings.save();
-                    }
                     cx.notify();
                 }
             },
@@ -1055,8 +1015,6 @@ impl PulseUartApp {
             filter_input,
             send_input,
             send_interval_input,
-            wifi_host_input,
-            wifi_port_input,
             bt_name_input,
             bt_mac_input,
             isp_f1_option_input,
@@ -1798,6 +1756,11 @@ impl PulseUartApp {
         }
     }
 
+    pub(crate) fn active_flash_uses_isp(&self) -> bool {
+        (self.page == Page::WiredFlash && self.settings.wired_protocol == 1)
+            || (self.page == Page::WirelessFlash && self.settings.wireless_mode == 1)
+    }
+
     pub(crate) fn choose_firmware(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.flash_running {
             return;
@@ -1808,7 +1771,7 @@ impl PulseUartApp {
             .filter(|path| path.is_dir())
             .map(|path| path.to_path_buf())
             .unwrap_or_else(|| std::path::PathBuf::from(&self.settings.export_dir));
-        let is_stm_isp = self.settings.wired_protocol == 1;
+        let is_stm_isp = self.active_flash_uses_isp();
         cx.spawn(async move |this, cx| {
             let dialog = rfd::AsyncFileDialog::new()
                 .set_title("选择 STM32 固件")
@@ -1844,92 +1807,6 @@ impl PulseUartApp {
     pub(crate) fn validate_firmware(&self, require_bin: bool) -> Result<(String, String), String> {
         let path = self.settings.firmware_path.trim();
         validate_firmware_path(path, &self.settings.firmware_name, require_bin)
-    }
-
-    pub(crate) fn import_flymcu_ini(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.flash_running {
-            return;
-        }
-        let start_dir = std::path::Path::new(&self.settings.export_dir).to_path_buf();
-        cx.spawn(async move |this, cx| {
-            let Some(handle) = rfd::AsyncFileDialog::new()
-                .set_title("导入烧录配置 INI（兼容 FlyMcu 格式）")
-                .set_directory(start_dir)
-                .add_filter("INI 配置文件", &["ini"])
-                .pick_file()
-                .await
-            else {
-                return;
-            };
-            let path = handle.path().to_path_buf();
-            let Ok(bytes) = std::fs::read(&path) else {
-                let _ = this.update(cx, |this, cx| {
-                    this.fail_flash_start(format!("无法读取配置文件：{}", path.display()), cx);
-                });
-                return;
-            };
-            let text = match std::str::from_utf8(&bytes) {
-                Ok(value) => value.to_string(),
-                Err(_) => encoding_rs::GBK.decode(&bytes).0.to_string(),
-            };
-            let patch = parse_flymcu_ini(&text);
-            let _ = this.update(cx, |this, cx| {
-                let mut applied = Vec::new();
-                if let Some(mode) = patch.reset_isp_mode {
-                    this.settings.isp_reset_isp_mode = mode;
-                    this.pending_reset_mode_sync = Some(mode);
-                    applied.push(format!("DTR/RTS={}", ResetIspMode::from_index(mode).label()));
-                }
-                if let Some(verify) = patch.verify {
-                    this.settings.isp_verify = verify;
-                    applied.push(format!("校验={verify}"));
-                }
-                if let Some(run_after) = patch.run_after {
-                    this.settings.isp_run_after = run_after;
-                    applied.push(format!("编程后执行={run_after}"));
-                }
-                if let Some(write_opt) = patch.write_default_options {
-                    this.settings.isp_write_default_options = write_opt;
-                    applied.push(format!("写默认选项字节={write_opt}"));
-                }
-                if let Some(reload) = patch.reload_before_flash {
-                    this.settings.isp_reload_before_flash = reload;
-                    applied.push(format!("编程前重载={reload}"));
-                }
-                if let Some(fw) = patch.firmware_path {
-                    let name = std::path::Path::new(&fw)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "firmware".into());
-                    this.settings.firmware_path = fw.clone();
-                    this.settings.firmware_name = name;
-                    applied.push(format!("固件={}", this.settings.firmware_name));
-                }
-                if let Some(f1_opt) = patch.f1_option_hex {
-                    if let Ok(raw8) = parse_f1_option_hex(&f1_opt) {
-                        let compact: String = raw8.iter().map(|b| format!("{:02X}", b)).collect();
-                        this.settings.isp_f1_option_hex = compact.clone();
-                        this.pending_f1_option_sync = Some(compact.clone());
-                        applied.push(format!("F1选项字节={compact}"));
-                    }
-                }
-                if let Some(f4_opt) = patch.f4_option_hex {
-                    this.settings.isp_f4_option_hex = f4_opt.clone();
-                    applied.push(format!("F4选项字节参考={f4_opt}"));
-                }
-                this.settings.save();
-                if applied.is_empty() {
-                    this.push_flash_log(format!("已读取 {}，但未发现可识别的烧录配置参数。", path.display()));
-                } else {
-                    let summary = format!("已导入烧录配置（{}）：{}", path.display(), applied.join("；"));
-                    this.flash_status = "已导入烧录配置文件。".into();
-                    this.error = None;
-                    this.push_flash_log(summary);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(crate) fn reload_program_logs(&mut self, cx: &mut Context<Self>) {
@@ -2018,8 +1895,9 @@ impl PulseUartApp {
         self.error = None;
         self.push_flash_log(status.as_ref());
         self.active_flash_target = match &request.transport {
-            FlashTransport::Serial { port_name, baud } => format!("IAP {port_name}@{baud}"),
-            FlashTransport::Tcp { host, port } => format!("WIFI {host}:{port}"),
+            FlashTransport::Serial { port_name, baud } => {
+                format!("{} {port_name}@{baud}", request.packet_size.short_label())
+            }
         };
         self.active_flash_detail = request.firmware_path.clone();
         self.flash_cancel = Some(flash::spawn_flash(request, self.flash_tx.clone()));
@@ -2089,7 +1967,7 @@ impl PulseUartApp {
         if self.settings.wired_protocol == 1 {
             self.start_stm_isp_program(cx);
         } else {
-            self.start_wheeltec_wired_flash(cx);
+            self.start_xmodem_wired_flash(cx);
         }
     }
 
@@ -2108,7 +1986,6 @@ impl PulseUartApp {
             run_after: self.settings.isp_run_after,
             write_default_options_f1: self.settings.isp_write_default_options,
             f1_options,
-            reload_note: self.settings.isp_reload_before_flash,
         };
         self.begin_isp(
             operation,
@@ -2211,7 +2088,7 @@ impl PulseUartApp {
         .detach();
     }
 
-    pub(crate) fn start_wheeltec_wired_flash(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_xmodem_wired_flash(&mut self, cx: &mut Context<Self>) {
         if self.flash_running {
             return;
         }
@@ -2227,6 +2104,7 @@ impl PulseUartApp {
             self.fail_flash_start("请选择有效的有线烧录串口，必要时先点击“刷新”。", cx);
             return;
         }
+        let mode = packet_size_from_setting(self.settings.flash_packet_size);
         let request = FlashRequest {
             transport: FlashTransport::Serial {
                 port_name: port_name.clone(),
@@ -2234,15 +2112,16 @@ impl PulseUartApp {
             },
             firmware_path,
             firmware_name,
-            packet_size: packet_size_from_setting(self.settings.flash_packet_size),
-            send_reset: true,
-            reset_timeout_secs: 20,
+            packet_size: mode,
+            handshake_timeout_secs: 15,
         };
         self.begin_flash(
             request,
             format!(
-                "正在连接有线烧录串口 {}（{} baud）…",
-                port_name, self.settings.wired_baud
+                "正在连接串口 {}（{} baud，{}）…",
+                port_name,
+                self.settings.wired_baud,
+                mode.short_label()
             ),
             cx,
         );
@@ -2252,19 +2131,66 @@ impl PulseUartApp {
         if self.flash_running {
             return;
         }
-        let (firmware_path, firmware_name) = match self.validate_firmware(true) {
-            Ok(firmware) => firmware,
-            Err(error) => {
-                self.fail_flash_start(error, cx);
-                return;
-            }
-        };
-        if self.settings.wireless_mode == 0 {
-            let port_name = self.settings.wireless_port_name.trim().to_string();
-            if port_name.is_empty() || !self.ports.iter().any(|port| port.name == port_name) {
-                self.fail_flash_start("请选择已配对蓝牙 SPP 对应的传出 COM 口。", cx);
-                return;
-            }
+        let port_name = self.settings.wireless_port_name.trim().to_string();
+        if port_name.is_empty() || !self.ports.iter().any(|port| port.name == port_name) {
+            self.fail_flash_start("请选择已配对蓝牙 SPP 对应的传出 COM 口。", cx);
+            return;
+        }
+        if self.settings.wireless_mode == 1 {
+            // ST AN3155 over Bluetooth SPP (requires adapter supporting 8E1).
+            let (firmware_path, _) = match self.validate_firmware(false) {
+                Ok(firmware) => firmware,
+                Err(error) => {
+                    self.fail_flash_start(error, cx);
+                    return;
+                }
+            };
+            let f1_options = parse_f1_option_hex(&self.settings.isp_f1_option_hex).ok();
+            let request = IspRequest {
+                port_name: port_name.clone(),
+                baud: self.settings.wireless_baud,
+                reset_isp_mode: ResetIspMode::None,
+                operation: IspOperation::Program {
+                    firmware_path: firmware_path.clone(),
+                    verify: self.settings.isp_verify,
+                    run_after: self.settings.isp_run_after,
+                    write_default_options_f1: false,
+                    f1_options,
+                },
+            };
+            self.flash_running = true;
+            self.flash_progress = 0.0;
+            self.flash_sent_packets = 0;
+            self.flash_total_packets = 0;
+            self.flash_bytes_done = 0;
+            self.flash_bytes_total = 0;
+            self.flash_started_at = Some(Instant::now());
+            self.flash_transfer_started_at = None;
+            self.flash_elapsed_secs = 0.0;
+            self.flash_speed_bps = 0.0;
+            self.flash_eta_secs = None;
+            let status = format!(
+                "蓝牙 SPP · ST AN3155：{}（{} baud，需模块支持 8E1）",
+                port_name, self.settings.wireless_baud
+            );
+            self.flash_status = status.clone();
+            self.flash_log.clear();
+            self.flash_log_snapshot = Arc::new(Vec::new());
+            self.error = None;
+            self.push_flash_log(&status);
+            self.active_flash_target = format!("BT-ISP {}@{}", port_name, self.settings.wireless_baud);
+            self.active_flash_detail = firmware_path;
+            self.flash_cancel = Some(stm_isp::spawn_isp(request, self.flash_tx.clone()));
+            cx.notify();
+        } else {
+            let (firmware_path, firmware_name) = match self.validate_firmware(true) {
+                Ok(firmware) => firmware,
+                Err(error) => {
+                    self.fail_flash_start(error, cx);
+                    return;
+                }
+            };
+            let mode = packet_size_from_setting(self.settings.flash_packet_size);
             let request = FlashRequest {
                 transport: FlashTransport::Serial {
                     port_name: port_name.clone(),
@@ -2272,50 +2198,17 @@ impl PulseUartApp {
                 },
                 firmware_path,
                 firmware_name,
-                packet_size: packet_size_from_setting(self.settings.flash_packet_size),
-                send_reset: true,
-                reset_timeout_secs: 5,
+                packet_size: mode,
+                handshake_timeout_secs: 15,
             };
             self.begin_flash(
                 request,
                 format!(
-                    "正在连接经典蓝牙 SPP 串口 {}（{} baud）…",
-                    port_name, self.settings.wireless_baud
+                    "正在连接蓝牙 SPP 串口 {}（{} baud，{}）…",
+                    port_name,
+                    self.settings.wireless_baud,
+                    mode.short_label()
                 ),
-                cx,
-            );
-        } else {
-            let host = self.wifi_host_input.read(cx).value().trim().to_string();
-            let port_text = self.wifi_port_input.read(cx).value().trim().to_string();
-            let Ok(port) = port_text.parse::<u16>() else {
-                self.fail_flash_start("TCP 端口必须是 1–65535 之间的整数。", cx);
-                return;
-            };
-            if port == 0 {
-                self.fail_flash_start("TCP 端口必须是 1–65535 之间的整数。", cx);
-                return;
-            }
-            if host.is_empty() {
-                self.fail_flash_start("请输入无线模块的 IP 地址或主机名。", cx);
-                return;
-            }
-            self.settings.wifi_host = host.clone();
-            self.settings.wifi_port = port;
-            self.settings.save();
-            let request = FlashRequest {
-                transport: FlashTransport::Tcp {
-                    host: host.clone(),
-                    port,
-                },
-                firmware_path,
-                firmware_name,
-                packet_size: packet_size_from_setting(self.settings.flash_packet_size),
-                send_reset: false,
-                reset_timeout_secs: 1,
-            };
-            self.begin_flash(
-                request,
-                format!("正在连接 Wi-Fi 烧录通道 {}:{}…", host, port),
                 cx,
             );
         }
@@ -2843,8 +2736,7 @@ impl PulseUartApp {
         let Some(path) = paths.first() else {
             return;
         };
-        let require_bin =
-            self.page == Page::WirelessFlash || self.settings.wired_protocol == 0;
+        let require_bin = !self.active_flash_uses_isp();
         let path_str = path.to_string_lossy().to_string();
         let name = path
             .file_name()
@@ -3128,18 +3020,18 @@ fn main() {
 mod tests {
     use super::ui::{validate_firmware_path, wired_protocol_label_index, wired_protocol_value};
     #[test]
-    fn flymcu_protocol_setting_and_display_index_are_consistent() {
+    fn isp_protocol_setting_and_display_index_are_consistent() {
         assert_eq!(
             wired_protocol_value("STM32 系统 BootLoader（AN3155）"),
             1
         );
         assert_eq!(wired_protocol_label_index(1), 0);
-        assert_eq!(wired_protocol_value("BootLoader / IAP（WHEELTEC 兼容）"), 0);
+        assert_eq!(wired_protocol_value("标准 YMODEM / XMODEM（串口）"), 0);
         assert_eq!(wired_protocol_label_index(0), 1);
     }
 
     #[test]
-    fn wheeltec_firmware_validation_always_rejects_hex_regardless_of_protocol() {
+    fn xmodem_firmware_validation_always_rejects_hex_regardless_of_protocol() {
         let err = validate_firmware_path("demo.hex", "demo.hex", true).unwrap_err();
         assert!(err.contains(".bin"));
     }

@@ -205,8 +205,6 @@ pub struct AppSettings {
     pub wireless_mode: u8,
     pub wireless_port_name: String,
     pub wireless_baud: u32,
-    pub wifi_host: String,
-    pub wifi_port: u16,
     pub bt_name: String,
     pub bt_mac: String,
     pub firmware_path: String,
@@ -218,7 +216,6 @@ pub struct AppSettings {
     pub isp_verify: bool,
     pub isp_run_after: bool,
     pub isp_write_default_options: bool,
-    pub isp_reload_before_flash: bool,
     pub isp_f1_option_hex: String,
     pub isp_f4_option_hex: String,
     #[serde(default)]
@@ -281,10 +278,8 @@ impl Default for AppSettings {
             wired_baud: 256000,
             wireless_mode: 0,
             wireless_port_name: String::new(),
-            wireless_baud: 256000,
-            wifi_host: "192.168.4.1".into(),
-            wifi_port: 1,
-            bt_name: "BT04-A".into(),
+            wireless_baud: 115200,
+            bt_name: String::new(),
             bt_mac: String::new(),
             firmware_path: String::new(),
             firmware_name: String::new(),
@@ -295,7 +290,6 @@ impl Default for AppSettings {
             isp_verify: true,
             isp_run_after: false,
             isp_write_default_options: true,
-            isp_reload_before_flash: true,
             isp_f1_option_hex: "A5FFFFFFFFFFFFFF".into(),
             isp_f4_option_hex: "AAFFFFFFFFFF".into(),
             window_x: None,
@@ -340,12 +334,6 @@ impl AppSettings {
         settings.wired_protocol = settings.wired_protocol.min(1);
         settings.isp_reset_isp_mode = settings.isp_reset_isp_mode.min(12);
         settings.isp_baud = settings.isp_baud.clamp(600, 4_000_000);
-        if settings.wifi_port == 0 {
-            settings.wifi_port = 1;
-        }
-        if settings.wifi_host.trim().is_empty() {
-            settings.wifi_host = "192.168.4.1".into();
-        }
         if settings.isp_f1_option_hex.trim().is_empty() {
             settings.isp_f1_option_hex = "A5FFFFFFFFFFFFFF".into();
         }
@@ -486,98 +474,12 @@ pub fn read_program_log_lines(max_lines: usize) -> Vec<String> {
     lines
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FlyMcuIniPatch {
-    pub reset_isp_mode: Option<u8>,
-    pub verify: Option<bool>,
-    pub run_after: Option<bool>,
-    pub write_default_options: Option<bool>,
-    pub reload_before_flash: Option<bool>,
-    pub firmware_path: Option<String>,
-    pub f1_option_hex: Option<String>,
-    pub f4_option_hex: Option<String>,
-}
-
-pub fn parse_flymcu_ini(text: &str) -> FlyMcuIniPatch {
-    let mut section = String::new();
-    let mut patch = FlyMcuIniPatch::default();
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = rest.trim().to_ascii_lowercase();
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim();
-        match (section.as_str(), key) {
-            ("filesetting", "chkbReloadFile") => {
-                patch.reload_before_flash = parse_ini_bool(value);
-            }
-            ("filesetting", "FileName") => {
-                if !value.is_empty() {
-                    patch.firmware_path = Some(value.to_string());
-                }
-            }
-            ("stmsetting", "cbRtsDtrUsage->ItemIndex") | ("stmsetting", "cbRtsDtrUsage") => {
-                if let Ok(index) = value.parse::<u8>() {
-                    patch.reset_isp_mode = Some(index.min(12));
-                }
-            }
-            ("stmsetting", "cbSTMExecAfterFlash") => {
-                patch.run_after = parse_ini_bool(value);
-            }
-            ("stmsetting", "cbVerify") => {
-                patch.verify = parse_ini_bool(value);
-            }
-            ("stmsetting", "cbSTMWriteOption") => {
-                patch.write_default_options = parse_ini_bool(value);
-            }
-            ("stmsetting", "STMOptionBytes") => {
-                let hex: String = value
-                    .chars()
-                    .filter(|ch| ch.is_ascii_hexdigit())
-                    .map(|ch| ch.to_ascii_uppercase())
-                    .collect();
-                if hex.len() == 16 || hex.len() == 32 {
-                    patch.f1_option_hex = Some(hex);
-                }
-            }
-            ("stmsetting", "STM32F2_F4OptionBytes") => {
-                let hex: String = value
-                    .chars()
-                    .filter(|ch| ch.is_ascii_hexdigit())
-                    .map(|ch| ch.to_ascii_uppercase())
-                    .collect();
-                if !hex.is_empty() {
-                    patch.f4_option_hex = Some(hex);
-                }
-            }
-            _ => {}
-        }
-    }
-    patch
-}
-
-fn parse_ini_bool(value: &str) -> Option<bool> {
-    match value {
-        "1" | "true" | "True" | "TRUE" => Some(true),
-        "0" | "false" | "False" | "FALSE" => Some(false),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn imported_old_settings_default_to_flymcu_core_mode() {
+    fn imported_old_settings_default_to_stm32_isp_mode() {
         let mut value = serde_json::to_value(AppSettings::default()).unwrap();
         let object = value.as_object_mut().unwrap();
         object.remove("wired_protocol");
@@ -586,9 +488,12 @@ mod tests {
         object.remove("isp_verify");
         object.remove("isp_run_after");
         object.remove("isp_write_default_options");
-        object.remove("isp_reload_before_flash");
         object.remove("isp_f1_option_hex");
         object.remove("isp_f4_option_hex");
+        // Legacy removed fields must be safely ignored on load.
+        object.insert("wifi_host".into(), serde_json::json!("192.168.4.1"));
+        object.insert("wifi_port".into(), serde_json::json!(1));
+        object.insert("isp_reload_before_flash".into(), serde_json::json!(true));
 
         let loaded: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(loaded.wired_protocol, 1);
@@ -597,33 +502,7 @@ mod tests {
         assert!(loaded.isp_verify);
         assert!(!loaded.isp_run_after);
         assert!(loaded.isp_write_default_options);
-        assert!(loaded.isp_reload_before_flash);
         assert_eq!(loaded.isp_f1_option_hex, "A5FFFFFFFFFFFFFF");
-    }
-
-    #[test]
-    fn parses_real_flymcu2188_config_ini() {
-        let sample = "\
-[FileSetting]
-chkbReloadFile=1
-FileName=D:\\STM32\\WHEELTEC.hex
-[STMSetting]
-cbSTMExecAfterFlash=1
-cbVerify=1
-cbRtsDtrUsage->ItemIndex=3
-cbSTMWriteOption=0
-STMOptionBytes=A5FFFFFFFFFFFFFF
-STM32F2_F4OptionBytes=AAFFFFF
-";
-        let patch = parse_flymcu_ini(sample);
-        assert_eq!(patch.reload_before_flash, Some(true));
-        assert_eq!(patch.firmware_path.as_deref(), Some("D:\\STM32\\WHEELTEC.hex"));
-        assert_eq!(patch.run_after, Some(true));
-        assert_eq!(patch.verify, Some(true));
-        assert_eq!(patch.reset_isp_mode, Some(3));
-        assert_eq!(patch.write_default_options, Some(false));
-        assert_eq!(patch.f1_option_hex.as_deref(), Some("A5FFFFFFFFFFFFFF"));
-        assert_eq!(patch.f4_option_hex.as_deref(), Some("AAFFFFF"));
     }
 
     #[test]

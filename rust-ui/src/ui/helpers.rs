@@ -62,9 +62,9 @@ pub(crate) fn isp_baud_values(current: u32) -> Vec<u32> {
 
 pub(crate) fn packet_size_from_setting(value: u8) -> FlashPacketSize {
     match value {
-        1 => FlashPacketSize::K1,
-        2 => FlashPacketSize::K128,
-        _ => FlashPacketSize::K2,
+        1 => FlashPacketSize::Xmodem1k,
+        2 => FlashPacketSize::Xmodem128,
+        _ => FlashPacketSize::Ymodem1k,
     }
 }
 
@@ -229,7 +229,7 @@ pub(crate) fn validate_firmware_path(
             .extension()
             .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("bin"))
     {
-        return Err("兼容 WHEELTEC 的有线/无线 IAP 模式仅支持 .bin 固件。".into());
+        return Err("YMODEM / XMODEM 传输模式仅支持 .bin 固件文件。".into());
     }
     let metadata =
         std::fs::metadata(path).map_err(|error| format!("无法读取固件文件：{}", error))?;

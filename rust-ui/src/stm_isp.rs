@@ -142,7 +142,6 @@ pub enum IspOperation {
         run_after: bool,
         write_default_options_f1: bool,
         f1_options: Option<[u8; 8]>,
-        reload_note: bool,
     },
     ChipInfo,
     RunApp,
@@ -223,26 +222,21 @@ fn run_isp(
     let (image, reload_info) = match &request.operation {
         IspOperation::Program {
             firmware_path,
-            reload_note,
             ..
         } => {
             let path = Path::new(firmware_path);
-            let meta_note = if *reload_note {
-                fs::metadata(path).ok().map(|meta| {
-                    let modified = meta
-                        .modified()
-                        .ok()
-                        .map(|time| {
-                            chrono::DateTime::<Local>::from(time)
-                                .format("%Y-%m-%d %H:%M:%S")
-                                .to_string()
-                        })
-                        .unwrap_or_else(|| "未知时间".into());
-                    format!("已重新载入固件：{} 字节（修改时间 {modified}）", meta.len())
-                })
-            } else {
-                None
-            };
+            let meta_note = fs::metadata(path).ok().map(|meta| {
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .map(|time| {
+                        chrono::DateTime::<Local>::from(time)
+                            .format("%Y-%m-%d %H:%M:%S")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| "未知时间".into());
+                format!("已载入固件：{} 字节（修改时间 {modified}）", meta.len())
+            });
             (Some(load_firmware(path)?), meta_note)
         }
         _ => (None, None),
@@ -1451,7 +1445,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reset_isp_mode_maps_all_thirteen_flymcu_options() {
+    fn reset_isp_mode_maps_all_thirteen_options() {
         assert_eq!(ResetIspMode::ALL.len(), 13);
         assert_eq!(
             ResetIspMode::default(),
@@ -1524,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn option_bytes_match_flymcu_default_values() {
+    fn option_bytes_match_default_values() {
         assert_eq!(
             default_f1_option_bytes(),
             [

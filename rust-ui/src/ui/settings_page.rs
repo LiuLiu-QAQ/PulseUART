@@ -363,7 +363,7 @@ impl PulseUartApp {
                     })),
             )
             .child(
-                pill_btn(("set-proto", 0), "IAP（WHEELTEC 兼容）".into(), wired_proto == 0).on_click(
+                pill_btn(("set-proto", 0), "YMODEM / XMODEM".into(), wired_proto == 0).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.settings.wired_protocol = 0;
                         this.settings.save();

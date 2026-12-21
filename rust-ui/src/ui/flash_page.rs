@@ -24,14 +24,13 @@ use gpui_kit::*;
 use crate::backend;
 use crate::model::{program_log_path, read_program_log_lines};
 use crate::ui::{classify_flash_line_color, field};
-use crate::{ActiveResize, IspSubTab, Page, PendingDangerAction, PulseUartApp};
+use crate::{ActiveResize, IspSubTab, PendingDangerAction, PulseUartApp};
 
 impl PulseUartApp {
     pub(crate) fn render_firmware_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let path = self.settings.firmware_path.trim();
-        let use_isp_formats =
-            self.page == Page::WiredFlash && self.settings.wired_protocol == 1;
+        let use_isp_formats = self.active_flash_uses_isp();
         let expected_format = if use_isp_formats {
             "请选择有效的 HEX / BIN / S19 固件"
         } else {
@@ -119,7 +118,7 @@ impl PulseUartApp {
             )
             .when(!use_isp_formats, |this| {
                 this.child(field(
-                    "数据分包",
+                    "帧格式 / 分包",
                     muted,
                     Select::new(&self.packet_size_select)
                         .w_full()
@@ -438,7 +437,7 @@ impl PulseUartApp {
                                         div()
                                             .text_xs()
                                             .text_color(muted)
-                                            .child("STM32 IAP · 256000 baud 默认"),
+                                            .child("标准 YMODEM / XMODEM · 8N1 通用"),
                                     ),
                             )
                             .child(div().flex_1())
@@ -485,8 +484,8 @@ impl PulseUartApp {
                             .bg(cx.theme().muted.opacity(0.45))
                             .text_xs()
                             .text_color(muted)
-                            .child("UART-TTL 或有线下载器对应的 COM 口")
-                            .child("开始后会发送 reset / boot，并等待 BootLoader 返回 C。"),
+                            .child("UART-TTL 或 USB 转串口对应的 COM 口（8N1）")
+                            .child("开始后等待接收端发送 'C'（0x43）发起标准 CRC-16 握手。"),
                     )
                     .child(controls),
             )
@@ -499,7 +498,7 @@ impl PulseUartApp {
             ))
             .child(self.render_flash_output_card(
                 "有线烧录进度",
-                "兼容 WHEELTEC IAP 协议 · CRC16-XMODEM",
+                "标准 YMODEM / XMODEM-1K / XMODEM-CRC · 8N1",
                 "包",
                 cx,
             ))
@@ -623,34 +622,6 @@ impl PulseUartApp {
                         .disabled(running),
                 ))
                 .child(self.render_firmware_picker(cx))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Checkbox::new("isp-reload-before-flash")
-                                .label("编程前自动重载固件")
-                                .checked(self.settings.isp_reload_before_flash)
-                                .disabled(running)
-                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.settings.isp_reload_before_flash = *checked;
-                                    this.settings.save();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("import-flymcu-ini")
-                                .outline()
-                                .small()
-                                .icon(IconName::FolderOpen)
-                                .label("导入 INI")
-                                .disabled(running)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.import_flymcu_ini(window, cx);
-                                })),
-                        ),
-                )
                 .child(div().h_px().w_full().bg(cx.theme().border))
                 .child(field(
                     "DTR / RTS 复位与进 BootLoader 方式",
@@ -721,7 +692,7 @@ impl PulseUartApp {
                         .text_color(muted)
                         .child("8E1 自动同步 0x7F；兼容 STM32F1 / F2 / F4 系统 BootLoader")
                         .child("F2/F4 检测到 RDP Level 1 时自动执行 0x92 恢复并重新同步；Level 2（0xCC）会提前拦截。")
-                        .child("支持导入兼容的 FlyMcu INI 参数，并在“烧录历史”页查看 ProgramLogs.txt。"),
+                        .child("每次启动自动恢复上次选择的串口、波特率与烧录参数；烧录记录可在“烧录历史”页查看。"),
                 )
                 .into_any_element(),
             IspSubTab::Options => {
@@ -1184,7 +1155,7 @@ impl PulseUartApp {
     ) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let running = self.flash_running;
-        let bluetooth_mode = self.settings.wireless_mode == 0;
+        let isp_bt_mode = self.settings.wireless_mode == 1;
         let controls = if running {
             Button::new("stop-wireless-flash")
                 .danger()
@@ -1198,15 +1169,11 @@ impl PulseUartApp {
         } else {
             Button::new("start-wireless-flash")
                 .primary()
-                .icon(if bluetooth_mode {
-                    IconName::Bluetooth
+                .icon(IconName::Bluetooth)
+                .label(if isp_bt_mode {
+                    "开始蓝牙 AN3155 烧录"
                 } else {
-                    IconName::Plug
-                })
-                .label(if bluetooth_mode {
                     "开始蓝牙 SPP 烧录"
-                } else {
-                    "开始 Wi-Fi 烧录"
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.start_wireless_flash(cx);
@@ -1214,71 +1181,47 @@ impl PulseUartApp {
                 .w_full()
         };
 
-        let channel_controls = if bluetooth_mode {
-            v_flex()
-                .gap_2()
-                .child(field(
-                    "经典蓝牙 SPP 串口",
-                    muted,
-                    Select::new(&self.wireless_port_select)
-                        .w_full()
-                        .disabled(running),
-                ))
-                .child(field(
-                    "波特率",
-                    muted,
-                    Select::new(&self.wireless_baud_select)
-                        .w_full()
-                        .disabled(running),
-                ))
-                .child(field(
-                    "模块名称（识别用）",
-                    muted,
-                    Input::new(&self.bt_name_input).w_full().disabled(running),
-                ))
-                .child(field(
-                    "模块 MAC（可选）",
-                    muted,
-                    Input::new(&self.bt_mac_input).w_full().disabled(running),
-                ))
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .p_2()
-                        .rounded(px(8.))
-                        .bg(cx.theme().muted.opacity(0.45))
-                        .text_xs()
-                        .text_color(muted)
-                        .child("选择 Windows 已配对 SPP 的传出 / Outgoing COM")
-                        .child("烧录直接复用该 COM，不再另开 RFCOMM；名称和 MAC 仅用于识别。"),
-                )
-                .into_any_element()
-        } else {
-            v_flex()
-                .gap_2()
-                .child(field(
-                    "Wi-Fi 模块地址",
-                    muted,
-                    Input::new(&self.wifi_host_input).w_full().disabled(running),
-                ))
-                .child(field(
-                    "TCP 端口",
-                    muted,
-                    Input::new(&self.wifi_port_input).w_full().disabled(running),
-                ))
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .p_2()
-                        .rounded(px(8.))
-                        .bg(cx.theme().muted.opacity(0.45))
-                        .text_xs()
-                        .text_color(muted)
-                        .child("电脑需先连接到无线模块的 Wi-Fi 网络")
-                        .child("Wi-Fi 建立 TCP 后直接发送 boot，不发送 reset。"),
-                )
-                .into_any_element()
-        };
+        let channel_controls = v_flex()
+            .gap_2()
+            .child(field(
+                "经典蓝牙 SPP 串口",
+                muted,
+                Select::new(&self.wireless_port_select)
+                    .w_full()
+                    .disabled(running),
+            ))
+            .child(field(
+                "波特率",
+                muted,
+                Select::new(&self.wireless_baud_select)
+                    .w_full()
+                    .disabled(running),
+            ))
+            .child(field(
+                "模块名称（可选，仅记录）",
+                muted,
+                Input::new(&self.bt_name_input).w_full().disabled(running),
+            ))
+            .child(field(
+                "模块 MAC（可选）",
+                muted,
+                Input::new(&self.bt_mac_input).w_full().disabled(running),
+            ))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(8.))
+                    .bg(cx.theme().muted.opacity(0.45))
+                    .text_xs()
+                    .text_color(muted)
+                    .child("选择 Windows 已配对 SPP 的传出 / Outgoing COM")
+                    .child(if isp_bt_mode {
+                        "ST AN3155 模式需要蓝牙模块支持 8E1 奇偶校验，且目标芯片已进入系统 BootLoader。"
+                    } else {
+                        "标准 YMODEM / XMODEM 模式使用 8N1 通用帧，兼容大多数蓝牙 SPP 透传模块。"
+                    }),
+            );
 
         h_flex()
             .size_full()
@@ -1286,6 +1229,9 @@ impl PulseUartApp {
             .items_start()
             .gap_0()
             .p_4()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.handle_dropped_firmware(paths.paths(), cx);
+            }))
             .child(
                 v_flex()
                     .w(px(self.settings.wireless_sidebar_w))
@@ -1304,12 +1250,12 @@ impl PulseUartApp {
                             .child(
                                 v_flex()
                                     .gap_0()
-                                    .child(div().text_base().font_semibold().child("无线模块烧录"))
+                                    .child(div().text_base().font_semibold().child("蓝牙无线烧录"))
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(muted)
-                                            .child("经典蓝牙 SPP 或 Wi-Fi TCP"),
+                                            .child("经典蓝牙 SPP · 传出 COM 口"),
                                     ),
                             )
                             .child(div().flex_1())
@@ -1338,7 +1284,7 @@ impl PulseUartApp {
                                     .pr(px(16.))
                                     .overflow_y_scrollbar()
                                     .child(field(
-                                        "无线通道",
+                                        "传输协议",
                                         muted,
                                         Select::new(&self.wireless_mode_select)
                                             .w_full()
@@ -1359,9 +1305,13 @@ impl PulseUartApp {
                 cx,
             ))
             .child(self.render_flash_output_card(
-                "无线烧录进度",
-                "经典蓝牙 SPP + Wi-Fi TCP · 同一 BootLoader 协议",
-                "包",
+                "蓝牙烧录进度",
+                if isp_bt_mode {
+                    "蓝牙 SPP · ST AN3155（8E1 · 需进入系统 BootLoader）"
+                } else {
+                    "蓝牙 SPP · 标准 YMODEM / XMODEM（8N1 通用）"
+                },
+                if isp_bt_mode { "块" } else { "包" },
                 cx,
             ))
     }

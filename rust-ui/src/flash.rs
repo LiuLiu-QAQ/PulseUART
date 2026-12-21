@@ -1,6 +1,5 @@
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -10,52 +9,58 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
 
-const SOH: u8 = 0x01;
-const STX: u8 = 0x02;
-const SHX: u8 = 0x03;
-const EOT: u8 = 0x04;
-const ACK: u8 = 0x06;
-const NAK: u8 = 0x15;
-const HAND_C: u8 = 0x43;
-const RESET_SUCCESS: u8 = 0xEE;
-const WRITE_FLASH_ERROR: u8 = 0x55;
-const BIN_OVER_FLASH: u8 = 0x66;
-const BIN_NAME_OVER: u8 = 0x77;
-const ERASE_FLASH_ERROR: u8 = 0x88;
-const GET_ZERO_BIN: u8 = 0x99;
-const PACK_CRC_ERROR: u8 = 0xAA;
+// Standard XMODEM / YMODEM control bytes (public Chuck Forsberg specifications).
+const SOH: u8 = 0x01; // 128-byte data block
+const STX: u8 = 0x02; // 1024-byte data block
+const EOT: u8 = 0x04; // End of transmission
+const ACK: u8 = 0x06; // Acknowledge
+const NAK: u8 = 0x15; // Negative acknowledge
+const CAN: u8 = 0x18; // Cancel transfer
+const CRC_REQ: u8 = b'C'; // 0x43: request CRC-16/XMODEM mode
+const EOF_PAD: u8 = 0x1A; // Standard CP/M EOF padding byte
+
 const MAX_PACKET_RETRIES: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FlashPacketSize {
-    K128,
-    K1,
     #[default]
-    K2,
+    Ymodem1k,
+    Xmodem1k,
+    Xmodem128,
 }
 
 impl FlashPacketSize {
     pub fn label(self) -> &'static str {
         match self {
-            Self::K128 => "128 bytes",
-            Self::K1 => "1K",
-            Self::K2 => "2K",
+            Self::Ymodem1k => "YMODEM（1K / 含文件头）",
+            Self::Xmodem1k => "XMODEM-1K（1K CRC）",
+            Self::Xmodem128 => "XMODEM-CRC（128 B）",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Ymodem1k => "YMODEM 1K",
+            Self::Xmodem1k => "XMODEM-1K",
+            Self::Xmodem128 => "XMODEM-CRC",
         }
     }
 
     pub fn chunk_size(self) -> usize {
         match self {
-            Self::K128 => 128,
-            Self::K1 => 1024,
-            Self::K2 => 2048,
+            Self::Ymodem1k | Self::Xmodem1k => 1024,
+            Self::Xmodem128 => 128,
         }
+    }
+
+    pub fn uses_header(self) -> bool {
+        matches!(self, Self::Ymodem1k)
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum FlashTransport {
     Serial { port_name: String, baud: u32 },
-    Tcp { host: String, port: u16 },
 }
 
 #[derive(Clone, Debug)]
@@ -64,8 +69,7 @@ pub struct FlashRequest {
     pub firmware_path: String,
     pub firmware_name: String,
     pub packet_size: FlashPacketSize,
-    pub send_reset: bool,
-    pub reset_timeout_secs: u64,
+    pub handshake_timeout_secs: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -121,96 +125,55 @@ fn run_flash(
         return Err("固件大小为 0 字节。".into());
     }
     let name = normalize_firmware_name(&request.firmware_name, events);
-    if name.len() > 50 {
-        return Err("固件名称超过 50 个 ASCII 字符。".into());
-    }
+    let mode = request.packet_size;
 
-    log(events, "开始连接烧录通道…");
+    log(events, format!("正在打开串口，准备 {} 传输…", mode.short_label()));
     let mut link = Link::connect(request, cancel)?;
-    log(events, "烧录通道已连接。");
+    log(events, "串口已打开，等待接收端发送 'C'（0x43）发起 CRC 握手…");
 
-    if request.send_reset {
-        log(events, "发送 reset，等待 STM32 复位响应…");
-        link.write_all_bytes(b"reset", cancel)?;
-        if !wait_for_specific(
-            &mut link,
-            RESET_SUCCESS,
-            Duration::from_secs(request.reset_timeout_secs.max(1)),
-            cancel,
-        )? {
-            return Err(
-                "未收到 STM32 复位成功响应。请确认设备已运行带复位指令的 APP，或先手动复位设备。"
-                    .into(),
-            );
-        }
-        log(events, "STM32 复位成功。");
-    }
-
-    log(events, "发送 boot，等待 BootLoader 握手…");
-    link.write_all_bytes(b"boot", cancel)?;
-    if !wait_for_specific(&mut link, HAND_C, Duration::from_secs(3), cancel)? {
+    let handshake_secs = request.handshake_timeout_secs.max(3);
+    if !wait_for_byte(&mut link, CRC_REQ, Duration::from_secs(handshake_secs), cancel)? {
         return Err(
-            "BootLoader 未返回握手字符 C。请确认设备已进入兼容的 BootLoader（如 WHEELTEC IAP）且串口参数正确。"
+            "等待接收端 'C'（0x43）握手超时。请确认目标设备已进入 YMODEM / XMODEM 接收模式且波特率匹配。"
                 .into(),
         );
     }
-    log(events, "已进入 BootLoader，开始发送固件信息。");
 
-    let header = make_header_packet(&name, data.len())?;
-    send_header(&mut link, &header, events, cancel)?;
+    if mode.uses_header() {
+        log(events, "已收到握手，发送 YMODEM 文件头帧（包 0）…");
+        let header = make_ymodem_header_packet(&name, data.len())?;
+        send_packet_with_retry(&mut link, &header, 0, events, cancel)?;
+        // Many YMODEM receivers follow header ACK with another 'C' to request block 1.
+        let _ = wait_for_byte(&mut link, CRC_REQ, Duration::from_secs(2), cancel)?;
+    } else {
+        log(events, format!("已收到握手，开始 {} 数据传输。", mode.short_label()));
+    }
 
-    let packet_size = request.packet_size;
-    let chunk_size = packet_size.chunk_size();
+    let chunk_size = mode.chunk_size();
     let total_packets = data.len().div_ceil(chunk_size);
     let started = Instant::now();
     let mut total_retries = 0usize;
     log(
         events,
         format!(
-            "固件：{}，{} 字节，分包：{}，共 {} 包。",
+            "固件：{}，{} 字节，协议：{}，共 {} 包。",
             name,
             data.len(),
-            packet_size.label(),
+            mode.short_label(),
             total_packets
         ),
     );
 
     for index in 0..total_packets {
         if cancel.load(Ordering::Relaxed) {
-            return Err("烧录已被强制停止。".into());
+            let _ = link.write_all_bytes(&[CAN, CAN], cancel);
+            return Err("传输已被停止（已发送 CAN）。".into());
         }
         let offset = index * chunk_size;
-        let packet = make_data_packet(&data, offset, packet_size, index)?;
-        let mut retries = 0usize;
-        loop {
-            link.write_all_bytes(&packet, cancel)?;
-            match wait_for_response(&mut link, Duration::from_secs(10), cancel)? {
-                Some(ACK) => break,
-                Some(NAK) | Some(PACK_CRC_ERROR) => {
-                    retries += 1;
-                    total_retries += 1;
-                    if retries > MAX_PACKET_RETRIES {
-                        return Err(format!(
-                            "第 {} 包连续 {} 次未被 STM32 接收，烧录停止。",
-                            index + 1,
-                            retries
-                        ));
-                    }
-                    log(events, format!("第 {} 包被 NAK，正在重发…", index + 1));
-                    link.clear_input();
-                }
-                Some(code) => return Err(response_message(code)),
-                None => {
-                    retries += 1;
-                    total_retries += 1;
-                    if retries > 3 {
-                        return Err(format!("第 {} 包等待 ACK 超时，烧录停止。", index + 1));
-                    }
-                    log(events, format!("第 {} 包响应超时，正在重发…", index + 1));
-                    link.clear_input();
-                }
-            }
-        }
+        let sequence = index.wrapping_add(1);
+        let packet = make_data_packet(&data, offset, mode, sequence)?;
+        total_retries += send_packet_with_retry(&mut link, &packet, sequence, events, cancel)?;
+
         let percent = ((index + 1) as f32 / total_packets as f32 * 100.0).min(100.0);
         let bytes_done = (offset + chunk_size).min(data.len());
         let _ = events.send(FlashEvent::Progress {
@@ -222,15 +185,8 @@ fn run_flash(
         });
     }
 
-    log(events, "数据发送完成，发送 EOT 结束帧…");
-    link.write_all_bytes(&[EOT], cancel)?;
-    if !wait_for_specific(&mut link, NAK, Duration::from_secs(3), cancel)? {
-        return Err("固件数据已发送，但结束阶段未收到 NAK。".into());
-    }
-    link.write_all_bytes(&[EOT], cancel)?;
-    if !wait_for_specific(&mut link, ACK, Duration::from_secs(3), cancel)? {
-        return Err("固件数据已发送，但未收到最终 ACK。".into());
-    }
+    log(events, "数据发送完成，发送 EOT 结束传输…");
+    finish_transfer(&mut link, mode, events, cancel)?;
 
     let _ = events.send(FlashEvent::Progress {
         percent: 100.0,
@@ -244,7 +200,7 @@ fn run_flash(
     let message = if total_retries > 0 {
         let loss_rate = total_retries as f32 / (total_packets + total_retries).max(1) as f32 * 100.0;
         format!(
-            "烧录成功：{}（{} 字节，耗时 {:.1}s，平均 {}，重传 {} 次，丢包率 {:.1}%）。",
+            "传输成功：{}（{} 字节，耗时 {:.1}s，平均 {}，重传 {} 次，丢包率 {:.1}%）。",
             name,
             data.len(),
             elapsed_secs,
@@ -254,7 +210,7 @@ fn run_flash(
         )
     } else {
         format!(
-            "烧录成功：{}（{} 字节，耗时 {:.1}s，平均 {}，无丢包）。",
+            "传输成功：{}（{} 字节，耗时 {:.1}s，平均 {}，无丢包）。",
             name,
             data.len(),
             elapsed_secs,
@@ -265,49 +221,99 @@ fn run_flash(
     Ok(message)
 }
 
-fn send_header(
+fn finish_transfer(
     link: &mut Link,
-    packet: &[u8],
+    mode: FlashPacketSize,
     events: &Sender<FlashEvent>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    link.write_all_bytes(&[EOT], cancel)?;
+    match wait_for_control(link, Duration::from_secs(3), cancel)? {
+        Some(ACK) => {}
+        Some(NAK) => {
+            link.write_all_bytes(&[EOT], cancel)?;
+            if !wait_for_byte(link, ACK, Duration::from_secs(3), cancel)? {
+                return Err("第二次 EOT 后未收到 ACK。".into());
+            }
+        }
+        Some(CAN) => return Err("接收端取消了传输（CAN）。".into()),
+        Some(other) => {
+            return Err(format!("EOT 阶段收到意外字节：0x{:02X}。", other));
+        }
+        None => return Err("等待 EOT 响应超时。".into()),
+    }
+
+    if mode.uses_header() {
+        // YMODEM ends a batch with an empty packet 0 after optional 'C'.
+        let got_c = wait_for_byte(link, CRC_REQ, Duration::from_secs(2), cancel)?;
+        if got_c {
+            let empty_header = make_ymodem_empty_header();
+            let _ = send_packet_with_retry(link, &empty_header, 0, events, cancel)?;
+        }
+    }
+    Ok(())
+}
+
+fn send_packet_with_retry(
+    link: &mut Link,
+    packet: &[u8],
+    sequence: usize,
+    events: &Sender<FlashEvent>,
+    cancel: &AtomicBool,
+) -> Result<usize, String> {
     let mut retries = 0usize;
+    let mut can_count = 0usize;
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = link.write_all_bytes(&[CAN, CAN], cancel);
+            return Err("传输已被停止（已发送 CAN）。".into());
+        }
         link.write_all_bytes(packet, cancel)?;
-        match wait_for_response(link, Duration::from_secs(5), cancel)? {
-            Some(ACK) => return Ok(()),
-            Some(NAK) | Some(PACK_CRC_ERROR) => {
+        match wait_for_control(link, Duration::from_secs(5), cancel)? {
+            Some(ACK) => return Ok(retries),
+            Some(CAN) => {
+                can_count += 1;
+                if can_count >= 2 {
+                    return Err("接收端连续发送 CAN，传输已中止。".into());
+                }
+            }
+            Some(NAK) => {
+                can_count = 0;
                 retries += 1;
                 if retries > MAX_PACKET_RETRIES {
-                    return Err("固件信息头连续被 STM32 NAK，烧录停止。".into());
+                    return Err(format!(
+                        "第 {} 包连续 {} 次被 NAK，传输停止。",
+                        sequence, retries
+                    ));
                 }
-                log(events, "固件信息头被 NAK，正在重发…");
+                log(events, format!("第 {} 包收到 NAK，正在重发…", sequence));
                 link.clear_input();
             }
-            Some(code) => return Err(response_message(code)),
+            Some(other) => {
+                can_count = 0;
+                retries += 1;
+                if retries > MAX_PACKET_RETRIES {
+                    return Err(format!(
+                        "第 {} 包收到意外响应 0x{:02X}，传输停止。",
+                        sequence, other
+                    ));
+                }
+                log(
+                    events,
+                    format!("第 {} 包收到意外字节 0x{:02X}，正在重发…", sequence, other),
+                );
+                link.clear_input();
+            }
             None => {
+                can_count = 0;
                 retries += 1;
                 if retries > 3 {
-                    return Err("等待固件信息头 ACK 超时。".into());
+                    return Err(format!("第 {} 包等待 ACK 超时，传输停止。", sequence));
                 }
-                log(events, "固件信息头响应超时，正在重发…");
+                log(events, format!("第 {} 包响应超时，正在重发…", sequence));
                 link.clear_input();
             }
         }
-    }
-}
-
-fn response_message(code: u8) -> String {
-    match code {
-        WRITE_FLASH_ERROR => "STM32 写入 Flash 错误。".into(),
-        BIN_OVER_FLASH => "固件大小超过 STM32 Flash 剩余容量。".into(),
-        BIN_NAME_OVER => "固件名称超过 50 个 ASCII 字符。".into(),
-        ERASE_FLASH_ERROR => "STM32 擦除 Flash 错误。".into(),
-        GET_ZERO_BIN => "固件大小为 0，已被 STM32 拒绝。".into(),
-        PACK_CRC_ERROR => "数据包 CRC 校验错误。".into(),
-        0xCC => "STM32 返回 0xCC（运行 APP）。".into(),
-        RESET_SUCCESS => "STM32 返回 0xEE（复位成功）。".into(),
-        other => format!("未识别的 STM32 响应：0x{:02X}。", other),
     }
 }
 
@@ -330,12 +336,9 @@ fn normalize_firmware_name(name: &str, events: &Sender<FlashEvent>) -> String {
         normalized = "firmware.bin".into();
     }
     if normalized != base {
-        log(
-            events,
-            "固件名称包含非 ASCII 字符，已转换为安全文件名用于 BootLoader。",
-        );
+        log(events, "固件名称包含非 ASCII 字符，已替换为安全文件名。");
     }
-    normalized.truncate(50);
+    normalized.truncate(64);
     normalized
 }
 
@@ -354,15 +357,12 @@ fn crc16_xmodem(data: &[u8]) -> (u8, u8) {
     ((crc >> 8) as u8, (crc & 0xFF) as u8)
 }
 
-fn make_header_packet(name: &str, size: usize) -> Result<Vec<u8>, String> {
+fn make_ymodem_header_packet(name: &str, size: usize) -> Result<Vec<u8>, String> {
     let name_bytes = name.as_bytes();
-    if name_bytes.len() > 50 {
-        return Err("固件名称超过 50 个 ASCII 字符。".into());
-    }
     let size_text = size.to_string();
     let required = name_bytes.len() + 1 + size_text.len() + 1;
     if required > 128 {
-        return Err("固件信息头超过 128 字节。".into());
+        return Err("YMODEM 文件头超过 128 字节（文件名过长）。".into());
     }
     let mut header = [0u8; 128];
     header[..name_bytes.len()].copy_from_slice(name_bytes);
@@ -370,60 +370,62 @@ fn make_header_packet(name: &str, size: usize) -> Result<Vec<u8>, String> {
     header[cursor..cursor + size_text.len()].copy_from_slice(size_text.as_bytes());
     let (crc_h, crc_l) = crc16_xmodem(&header);
     let mut packet = Vec::with_capacity(133);
-    packet.extend_from_slice(&[SOH, 0, 0xFF]);
+    packet.extend_from_slice(&[SOH, 0x00, 0xFF]);
     packet.extend_from_slice(&header);
     packet.push(crc_h);
     packet.push(crc_l);
     Ok(packet)
 }
 
+fn make_ymodem_empty_header() -> Vec<u8> {
+    let header = [0u8; 128];
+    let (crc_h, crc_l) = crc16_xmodem(&header);
+    let mut packet = Vec::with_capacity(133);
+    packet.extend_from_slice(&[SOH, 0x00, 0xFF]);
+    packet.extend_from_slice(&header);
+    packet.push(crc_h);
+    packet.push(crc_l);
+    packet
+}
+
 fn make_data_packet(
     firmware: &[u8],
     offset: usize,
-    packet_size: FlashPacketSize,
+    mode: FlashPacketSize,
     sequence: usize,
 ) -> Result<Vec<u8>, String> {
     if offset >= firmware.len() {
         return Err("数据包偏移超出固件大小。".into());
     }
     let remaining = firmware.len() - offset;
-    let chunk_size = packet_size.chunk_size();
+    let chunk_size = mode.chunk_size();
     let payload_len = remaining.min(chunk_size);
 
-    let (packet_type, padded_len) = match packet_size {
-        FlashPacketSize::K128 => (SOH, 128),
-        FlashPacketSize::K1 => {
+    let (packet_type, padded_len) = match mode {
+        FlashPacketSize::Xmodem128 => (SOH, 128),
+        FlashPacketSize::Ymodem1k | FlashPacketSize::Xmodem1k => {
             if remaining <= 128 {
                 (SOH, 128)
             } else {
                 (STX, 1024)
             }
         }
-        FlashPacketSize::K2 => {
-            if remaining > 1024 {
-                (SHX, 2048)
-            } else if remaining > 128 {
-                (STX, 1024)
-            } else {
-                (SOH, 128)
-            }
-        }
     };
 
-    let mut payload = vec![0xFFu8; padded_len];
+    let mut payload = vec![EOF_PAD; padded_len];
     payload[..payload_len].copy_from_slice(&firmware[offset..offset + payload_len]);
     let (crc_h, crc_l) = crc16_xmodem(&payload);
-    let packet_number = ((sequence % 255) + 1) as u8;
+    let packet_number = (sequence & 0xFF) as u8;
 
     let mut packet = Vec::with_capacity(padded_len + 5);
-    packet.extend_from_slice(&[packet_type, packet_number, 255 - packet_number]);
+    packet.extend_from_slice(&[packet_type, packet_number, 0xFF - packet_number]);
     packet.extend_from_slice(&payload);
     packet.push(crc_h);
     packet.push(crc_l);
     Ok(packet)
 }
 
-fn wait_for_specific(
+fn wait_for_byte(
     link: &mut Link,
     expected: u8,
     timeout: Duration,
@@ -432,19 +434,19 @@ fn wait_for_specific(
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {
-            return Err("烧录已被强制停止。".into());
+            let _ = link.write_all_bytes(&[CAN, CAN], cancel);
+            return Err("传输已被停止。".into());
         }
-        match link.read_byte(Duration::from_millis(100))? {
-            Some(byte) if byte == expected => return Ok(true),
-            Some(byte) if is_noise(byte) => continue,
-            Some(_) => continue,
-            None => {}
+        if let Some(byte) = link.read_byte(Duration::from_millis(100))?
+            && byte == expected
+        {
+            return Ok(true);
         }
     }
     Ok(false)
 }
 
-fn wait_for_response(
+fn wait_for_control(
     link: &mut Link,
     timeout: Duration,
     cancel: &AtomicBool,
@@ -452,86 +454,56 @@ fn wait_for_response(
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {
-            return Err("烧录已被强制停止。".into());
+            return Err("传输已被停止。".into());
         }
-        match link.read_byte(Duration::from_millis(100))? {
-            Some(byte) if is_noise(byte) => continue,
-            Some(byte) => return Ok(Some(byte)),
-            None => {}
+        if let Some(byte) = link.read_byte(Duration::from_millis(100))? {
+            if matches!(byte, b'\r' | b'\n') {
+                continue;
+            }
+            return Ok(Some(byte));
         }
     }
     Ok(None)
 }
 
-fn is_noise(byte: u8) -> bool {
-    matches!(byte, b'\r' | b'\n' | b'A' | b'T')
-}
-
-enum Link {
-    Serial(Box<dyn SerialPort>),
-    Tcp(TcpStream),
+struct Link {
+    port: Box<dyn SerialPort>,
 }
 
 impl Link {
     fn connect(request: &FlashRequest, cancel: &AtomicBool) -> Result<Self, String> {
         if cancel.load(Ordering::Relaxed) {
-            return Err("烧录已被强制停止。".into());
+            return Err("传输已被停止。".into());
         }
-        match &request.transport {
-            FlashTransport::Serial { port_name, baud } => {
-                let port = serialport::new(port_name, *baud)
-                    .data_bits(DataBits::Eight)
-                    .parity(Parity::None)
-                    .stop_bits(StopBits::One)
-                    .flow_control(FlowControl::None)
-                    .timeout(Duration::from_millis(200))
-                    .open()
-                    .map_err(|error| {
-                        format!(
-                            "无法打开烧录串口 {}：{}。请确认端口未被其他程序占用。",
-                            port_name, error
-                        )
-                    })?;
-                let _ = port.clear(serialport::ClearBuffer::Input);
-                Ok(Self::Serial(port))
-            }
-            FlashTransport::Tcp { host, port } => {
-                let address = format!("{}:{}", host.trim(), port);
-                let mut addresses = address
-                    .to_socket_addrs()
-                    .map_err(|error| format!("无法解析地址 {}：{}", address, error))?;
-                let socket = addresses
-                    .next()
-                    .ok_or_else(|| format!("地址 {} 没有可用的 TCP 端点。", address))?;
-                let stream = TcpStream::connect_timeout(&socket, Duration::from_secs(5))
-                    .map_err(|error| format!("无法连接 Wi-Fi 烧录地址 {}：{}", address, error))?;
-                stream
-                    .set_read_timeout(Some(Duration::from_millis(100)))
-                    .ok();
-                stream
-                    .set_write_timeout(Some(Duration::from_millis(1000)))
-                    .ok();
-                stream.set_nodelay(true).ok();
-                Ok(Self::Tcp(stream))
-            }
-        }
+        let FlashTransport::Serial { port_name, baud } = &request.transport;
+        let port = serialport::new(port_name, *baud)
+            .data_bits(DataBits::Eight)
+            .parity(Parity::None)
+            .stop_bits(StopBits::One)
+            .flow_control(FlowControl::None)
+            .timeout(Duration::from_millis(200))
+            .open()
+            .map_err(|error| {
+                format!(
+                    "无法打开烧录串口 {}：{}。请确认端口未被其他程序占用。",
+                    port_name, error
+                )
+            })?;
+        let _ = port.clear(serialport::ClearBuffer::Input);
+        Ok(Self { port })
     }
 
     fn write_all_bytes(&mut self, data: &[u8], cancel: &AtomicBool) -> Result<(), String> {
         let mut offset = 0usize;
         let deadline = Instant::now() + Duration::from_secs(10);
         while offset < data.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("烧录已被强制停止。".into());
+            if cancel.load(Ordering::Relaxed) && data != [CAN, CAN] {
+                return Err("传输已被停止。".into());
             }
             if Instant::now() >= deadline {
-                return Err("发送数据超时，烧录停止。".into());
+                return Err("发送数据超时，传输停止。".into());
             }
-            let result = match self {
-                Self::Serial(port) => port.write(&data[offset..]),
-                Self::Tcp(stream) => stream.write(&data[offset..]),
-            };
-            match result {
+            match self.port.write(&data[offset..]) {
                 Ok(0) => return Err("发送失败：写入 0 字节。".into()),
                 Ok(written) => offset += written,
                 Err(error)
@@ -552,16 +524,9 @@ impl Link {
         let deadline = Instant::now() + wait;
         let mut byte = [0u8; 1];
         loop {
-            let result = match self {
-                Self::Serial(port) => port.read(&mut byte).map(|n| (n, false)),
-                Self::Tcp(stream) => stream.read(&mut byte).map(|n| (n, true)),
-            };
-            match result {
-                Ok((0, true)) => {
-                    return Err("Wi-Fi 连接已被对端关闭（EOF）。".into());
-                }
-                Ok((0, false)) => {}
-                Ok((_, _)) => return Ok(Some(byte[0])),
+            match self.port.read(&mut byte) {
+                Ok(0) => {}
+                Ok(_) => return Ok(Some(byte[0])),
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -576,9 +541,7 @@ impl Link {
     }
 
     fn clear_input(&mut self) {
-        if let Self::Serial(port) = self {
-            let _ = port.clear(serialport::ClearBuffer::Input);
-        }
+        let _ = self.port.clear(serialport::ClearBuffer::Input);
     }
 }
 
@@ -592,30 +555,40 @@ mod tests {
     }
 
     #[test]
-    fn header_packet_contains_name_size_and_crc() {
-        let packet = make_header_packet("demo.bin", 12345).unwrap();
+    fn ymodem_header_and_empty_footer_packets_are_valid() {
+        let packet = make_ymodem_header_packet("demo.bin", 12345).unwrap();
         assert_eq!(packet.len(), 133);
-        assert_eq!(&packet[..3], &[SOH, 0, 0xFF]);
+        assert_eq!(&packet[..3], &[SOH, 0x00, 0xFF]);
         assert!(packet[3..].starts_with(b"demo.bin\0"));
         assert!(packet[12..].starts_with(b"12345\0"));
         let (crc_h, crc_l) = crc16_xmodem(&packet[3..131]);
         assert_eq!(&packet[131..], &[crc_h, crc_l]);
+
+        let empty = make_ymodem_empty_header();
+        assert_eq!(empty.len(), 133);
+        assert_eq!(&empty[..3], &[SOH, 0x00, 0xFF]);
+        assert!(empty[3..131].iter().all(|&b| b == 0));
     }
 
     #[test]
-    fn data_packet_uses_expected_type_number_and_padding() {
+    fn xmodem_and_ymodem_data_packets_use_standard_framing_and_eof_pad() {
         let firmware = vec![0x42; 150];
-        let packet = make_data_packet(&firmware, 0, FlashPacketSize::K2, 0).unwrap();
+        let packet = make_data_packet(&firmware, 0, FlashPacketSize::Ymodem1k, 1).unwrap();
         assert_eq!(packet[0], STX);
         assert_eq!(packet[1], 1);
         assert_eq!(packet[2], 254);
         assert_eq!(packet.len(), 1029);
         assert_eq!(packet[3], 0x42);
-        assert_eq!(packet[3 + 150], 0xFF);
+        assert_eq!(packet[3 + 150], EOF_PAD);
 
-        let packet = make_data_packet(&firmware, 128, FlashPacketSize::K2, 255).unwrap();
-        assert_eq!(packet[0], SOH);
-        assert_eq!(packet[1], 1);
-        assert_eq!(packet.len(), 133);
+        let tail = make_data_packet(&firmware, 128, FlashPacketSize::Xmodem1k, 256).unwrap();
+        assert_eq!(tail[0], SOH);
+        assert_eq!(tail[1], 0);
+        assert_eq!(tail[2], 0xFF);
+        assert_eq!(tail.len(), 133);
+
+        let small = make_data_packet(&firmware, 0, FlashPacketSize::Xmodem128, 1).unwrap();
+        assert_eq!(small[0], SOH);
+        assert_eq!(small.len(), 133);
     }
 }

@@ -41,4 +41,4 @@ Additional transitive crates in `rust-ui/Cargo.lock` are licensed under permissi
 
 ## Trademarks & Independence
 
-`STM32` is a trademark of STMicroelectronics. `FlyMcu` and `WHEELTEC` belong to their respective owners. PulseUART is an independent open-source interoperability tool and is not affiliated with, endorsed by, or sponsored by any of those entities.
+`STM32` is a trademark of STMicroelectronics. PulseUART is an independent open-source interoperability tool implementing public standards (ST AN3155, XMODEM, YMODEM) and is not affiliated with, endorsed by, or sponsored by STMicroelectronics.

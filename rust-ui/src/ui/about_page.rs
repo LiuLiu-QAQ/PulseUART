@@ -750,17 +750,17 @@ impl PulseUartApp {
                             "STM32 系统 BootLoader（AN3155，F1 / F2 / F4）",
                             "基础编程 / 选项字节 / 保护与恢复 / 烧录历史",
                             "0x73 解除写保护、0x82/0x92 读保护与自动重同步",
-                            "支持导入兼容 INI 配置与查看烧录历史日志",
+                            "支持标准 YMODEM / XMODEM-1K / XMODEM-CRC",
                         ],
                         cx,
                     ))
                     .child(feature_card(
                         "无线烧录",
                         vec![
-                            "经典蓝牙 SPP 复用 Windows COM 口",
-                            "Wi-Fi 模式通过可配置 TCP 端点连接",
-                            "异步线程隔离，EOF 快速失败不阻塞界面",
-                            "完成统计耗时、重传次数与丢包率",
+                            "经典蓝牙 SPP 复用 Windows 传出 COM 口",
+                            "支持标准 YMODEM / XMODEM（8N1 通用）",
+                            "支持 ST AN3155 透传（需蓝牙模块支持 8E1）",
+                            "异步线程隔离，完成统计耗时、重传与丢包率",
                         ],
                         cx,
                     )),
@@ -785,7 +785,7 @@ impl PulseUartApp {
                             .text_xs()
                             .text_color(muted)
                             .child(
-                                "有线页默认基于公开 ST AN3155 规范实现 STM32F1/F2/F4 系统 BootLoader 流程，支持常见的 DTR/RTS 复位组合与读保护恢复重同步；同时保留兼容 WHEELTEC 协议的有线 / 无线 IAP 模式。固件是否适用仍取决于开发板和 BootLoader，请先使用对应板型的固件验证。",
+                                "有线页基于公开 ST AN3155 规范实现 STM32F1/F2/F4 系统 BootLoader 流程，并提供标准 YMODEM / XMODEM 串口传输；蓝牙无线页复用同一套公开协议。固件是否适用仍取决于开发板和 BootLoader，请先使用对应板型的固件验证。",
                             ),
                     )
                     .child(
@@ -793,7 +793,7 @@ impl PulseUartApp {
                             .text_xs()
                             .text_color(muted)
                             .child(
-                                "程序本身只使用标准 Windows 串口与 TCP 接口；所有名片与图标均内嵌于单个 Rust 原生 EXE，不依赖 Python 解释器或额外运行库。",
+                                "程序本身只使用标准 Windows 串口接口，所有设置自动保存至本地并在下次启动恢复；所有名片与图标均内嵌于单个 Rust 原生 EXE，不依赖 Python 解释器或额外运行库。",
                             ),
                     )
                     .child(

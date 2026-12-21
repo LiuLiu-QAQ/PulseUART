@@ -8,6 +8,7 @@
 
 <p>
   <a href="https://github.com/LiuLiu-QAQ/PulseUART/releases/latest"><img src="https://img.shields.io/github/v/release/LiuLiu-QAQ/PulseUART?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=2f80ed" alt="最新版本"></a>
+  <a href="https://github.com/LiuLiu-QAQ/PulseUART/actions/workflows/ci.yml"><img src="https://github.com/LiuLiu-QAQ/PulseUART/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81-STM32%20F1%20%C2%B7%20F2%20%C2%B7%20F4-2ea44f" alt="支持 STM32 F1 / F2 / F4">
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%20%2F%2011%20(x64)-0078D4" alt="平台 Windows 10 / 11 (x64)">
   <img src="https://img.shields.io/badge/%E6%9E%84%E5%BB%BA-Rust%20%C2%B7%20GPUI%20Kit-B7410E?logo=rust&logoColor=white" alt="构建 Rust · GPUI Kit">
@@ -29,7 +30,7 @@
   <img src="docs/images/preview-debug-light.png" alt="PulseUART 串口调试主界面" width="100%">
 </picture>
 
-PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日志采集、实时筛选、命令发送、STM32 系统 BootLoader（ST AN3155 USART ISP）有线烧录与蓝牙/Wi-Fi 无线烧录整合进单个无控制台黑框的便携 EXE 中。
+PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日志采集、实时筛选、命令发送、STM32 系统 BootLoader（ST AN3155 USART ISP）有线烧录与蓝牙 SPP 无线烧录（标准 YMODEM / XMODEM 与 AN3155）整合进单个无控制台黑框的便携 EXE 中。
 
 ---
 
@@ -43,7 +44,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 > **洁净设计**：`log\` 目录与 `ProgramLogs.txt` 均按需创建，启动软件不会产生多余空文件。
 
 > [!WARNING]
-> **实机测试说明**：当前版本已完成软件构建、单元测试与桌面界面验证，部分烧录链路（如 STM32 F1 / F2 / F4 读/写保护与选项字节操作、经典蓝牙 SPP 及 Wi-Fi TCP 无线烧录）与部分 USB 转串口硬件尚未完成全面实机端到端测试。执行擦除、选项字节写入或保护切换等敏感操作前，请结合目标开发板与 BootLoader 实际情况备份并谨慎验证；欢迎通过 [Issues](https://github.com/LiuLiu-QAQ/PulseUART/issues) 反馈实测结果。
+> **实机测试说明**：当前版本已完成软件构建、单元测试与桌面界面验证，部分烧录链路（如 STM32 F1 / F2 / F4 读/写保护与选项字节操作、经典蓝牙 SPP 无线烧录）与部分 USB 转串口硬件尚未完成全面实机端到端测试。执行擦除、选项字节写入或保护切换等敏感操作前，请结合目标开发板与 BootLoader 实际情况备份并谨慎验证；欢迎通过 [Issues](https://github.com/LiuLiu-QAQ/PulseUART/issues) 反馈实测结果。
 
 ---
 
@@ -53,9 +54,9 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 | --- | --- |
 | **串口调试** | 自动枚举 COM 口并显示设备名；支持 5/6/7/8 数据位、None/Odd/Even 校验、1/2 停止位、RTS/CTS 与 XON/XOFF 流控；任务管理器风格 RX/TX 速率网格图、可拖拽分栏、快捷指令收藏与 TXT/CSV 导出 |
 | **日志与筛选** | 毫秒级时间戳、UTF-8 / GB18030(GBK)、ANSI 去色与控制符转义、空闲断行、16 字节 HEX、同步保存 `.bin`；支持包含 / 排除 / 正则实时筛选，磁盘日志始终完整 |
-| **有线烧录** | 默认基于公开 **ST AN3155** 规范（STM32F1 / F2 / F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、兼容 INI 导入、读 FLASH；保留兼容 **WHEELTEC IAP** 协议的模式 |
-| **无线烧录** | 复用 Windows 已配对的蓝牙 SPP 传出 COM 口（避免双连接冲突），或通过 Wi-Fi TCP 直连；异步线程隔离，EOF 快速失败，显示耗时、重试与丢包率 |
-| **轻量体验** | 单文件约 15 MB、空闲内存约 20–22 MB（私有工作集）、无控制台黑框；高危烧录操作二次确认 |
+| **有线烧录** | 默认基于公开 **ST AN3155** 规范（STM32F1 / F2 / F4 系统 BootLoader）：13 种 DTR/RTS 复位组合、HEX/BIN/S19、校验、`GO`、`0x73` 解除写保护、`0x82/0x92` 读保护与自动重同步、F1 选项字节读写、读 FLASH；同时支持标准 **YMODEM / XMODEM-1K / XMODEM-CRC** 串口传输 |
+| **无线烧录** | 聚焦经典蓝牙 SPP（复用 Windows 已配对传出 COM 口，避免双连接冲突）：支持标准 **YMODEM / XMODEM（8N1 通用）** 与 **ST AN3155（需模块支持 8E1）**；异步线程隔离，显示耗时、重试与丢包率 |
+| **轻量体验** | 单文件约 15 MB、空闲内存约 20–22 MB（私有工作集）、无控制台黑框；所有选项与布局自动持久化到本地；高危烧录操作二次确认 |
 
 ---
 
@@ -66,8 +67,8 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 
 <img src="docs/images/preview-wired-flash.png" alt="PulseUART 有线烧录界面" width="100%">
 
-### 无线烧录（蓝牙 SPP / Wi-Fi TCP）
-复用同一套 BootLoader 协议，后台独立线程执行，传输过程中可自由切换页面或停止烧录。
+### 无线烧录（蓝牙 SPP · YMODEM / XMODEM / AN3155）
+复用 Windows 已配对的传出 COM 口，后台独立线程执行，传输过程中可自由切换页面或停止烧录。
 
 <img src="docs/images/preview-wireless-flash.png" alt="PulseUART 无线烧录界面" width="100%">
 
@@ -125,17 +126,17 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 
 - 面向 STM32F1 / F2 / F4 芯片自带 USART 系统存储器 BootLoader（固定 `8E1`），支持 Intel HEX、BIN（默认 `0x08000000`）、S19/SREC。
 - 提供 13 种常见 DTR/RTS 复位与进 BootLoader 电路组合，以及 `600` – `460800` 常用波特率。
-- 支持 STM32F4 选项字节地址 `0x1FFFC000` 与读保护恢复重同步；读器件、全片擦除（`0x43`/`0x44`）、解除写保护（`0x73`）、读保护/恢复（`0x82`/`0x92`）、读 FLASH 与 F1 选项字节均已集成，并可导入兼容的 FlyMcu INI 配置。
+- 支持 STM32F4 选项字节地址 `0x1FFFC000` 与读保护恢复重同步；读器件、全片擦除（`0x43`/`0x44`）、解除写保护（`0x73`）、读保护/恢复（`0x82`/`0x92`）、读 FLASH 与 F1 选项字节均已集成；所有选项自动持久化，启动即恢复上次设置。
 - **范围说明**：未包含 RamIsp、连续换片、增量序列号、代码反拷贝、STM8/NXP/MSP430 及商业注册模块；F4 跳过自动写入 F1 默认选项字节属于安全保护。
 
 </details>
 
 <details>
-<summary><b>兼容 WHEELTEC IAP 协议与蓝牙防卡死</b></summary>
+<summary><b>标准 YMODEM / XMODEM 与蓝牙防卡死</b></summary>
 
-- **兼容 WHEELTEC IAP（有线 / 蓝牙 SPP）**：仅支持 `.bin`，分包可选 `2K` / `1K` / `128 bytes`，默认波特率 `256000`。
-- **Wi-Fi TCP**：默认 `192.168.4.1:1`，连接后直接发送 `boot` 握手，超时约 5 秒。
-- **防卡死设计**：打开串口、连接取消、读写与烧录全部独立线程执行；发送走有界 `sync_channel`（8 条或 64 KB）；读超时约 100 ms、写超时约 800 ms。
+- **标准 YMODEM / XMODEM-1K / XMODEM-CRC（有线 / 蓝牙 SPP）**：纯公开 Chuck Forsberg 帧规范（`SOH`/`STX`/`EOT`/`ACK`/`NAK`/`CAN`/`CRC-16/XMODEM`/`0x1A` 填充），使用 `8N1`，兼容大多数蓝牙 SPP 透传模块与开源 BootLoader；默认波特率 `115200`。
+- **蓝牙 SPP · ST AN3155 模式**：复用 STM32 系统 BootLoader 协议直连已配对传出 COM 口，需蓝牙透传模块支持 `8E1` 奇偶校验且目标芯片已进入系统 BootLoader。
+- **防卡死设计**：打开串口、连接取消、读写与烧录全部独立线程执行；发送走有界 `sync_channel`（8 条或 64 KB）；读超时约 100 ms、写超时约 800 ms；中止传输时主动发送 `CAN`。
 
 </details>
 
@@ -143,7 +144,7 @@ PulseUART 使用 **Rust + GPUI Kit（DirectX 11）** 原生构建，将串口日
 <summary><b>日志格式、配置路径与支持设备</b></summary>
 
 ```text
-# PulseUART 2.2.0
+# PulseUART 2.3.0
 # Started: 2026-12-20T18:00:00.123+08:00
 # Port: COM5 — USB-SERIAL CH340
 # Serial: 115200 8N1 | Flow: None | Encoding: UTF-8 | Mode: Text
@@ -192,14 +193,16 @@ PulseUART/
 │   │   ├── author_cards.rs 作者名片资源、SVG 预处理与非线性缓动
 │   │   ├── ui/             模块化界面（chrome / debug_page / flash_page / settings_page / about_page / helpers）
 │   │   ├── backend.rs      串口线程、日志解析、筛选与有界队列
-│   │   ├── model.rs        配置迁移、INI 解析与 ProgramLogs 懒创建
-│   │   ├── flash.rs        兼容 WHEELTEC 的 BootLoader / IAP 协议
+│   │   ├── model.rs        配置持久化、旧版迁移与 ProgramLogs 懒创建
+│   │   ├── flash.rs        标准 YMODEM / XMODEM-1K / XMODEM-CRC 串口传输
 │   │   └── stm_isp.rs      STM32 系统 BootLoader ISP（ST AN3155）
 │   ├── assets/             V4 应用图标、头像与自适应浅/深色名片 SVG
 │   └── build.ps1           Release 构建、测试与 dist 打包脚本
+├── .github/workflows/      CI 测试与自动构建发布（含 Artifact Attestation）
 ├── docs/images/            README 无黑边实机截图
 ├── dist/                   发布产物（README.md、LICENSE、THIRD-PARTY-NOTICES.md、SHA256SUMS.txt）
 ├── LICENSE                 GNU GPL-3.0 协议文本
+├── SECURITY.md             安全政策与发布物校验说明
 └── THIRD-PARTY-NOTICES.md  第三方依赖许可声明
 ```
 
@@ -217,5 +220,5 @@ PulseUART/
 - **[NoxiousKoala1](https://github.com/NoxiousKoala1)**（协作者）：界面优化 · 图标设计 · 协作维护
 - 界面视觉灵感参考 **[Argus](https://github.com/Ray-lea/Argus)**（未复用其源码或素材）；基于 **Rust**、[GPUI Kit](https://gpui-kit.com/)、[serialport-rs](https://github.com/serialport/serialport-rs) 等开源项目构建，完整依赖许可详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 - **开源协议**：本项目源代码采用 [GNU GPL-3.0](LICENSE) 协议开源。作者头像图片保留各自原作者权利，不纳入代码 GPL-3.0 授权范围。
-- **免责声明**：PulseUART 为独立开源互操作工具，与 STMicroelectronics、FlyMcu 及 WHEELTEC 无官方关联；相关名称与商标归各自权利人所有。
-- **安全说明**：当前发布物为未签名原生自编译 EXE（无加壳/混淆，manifest 为 `asInvoker`，默认离线运行）；可配合 `SHA256SUMS.txt` 校验或自行审计编译。
+- **免责声明**：PulseUART 为独立开源互操作工具，与 STMicroelectronics 无官方关联；相关名称与商标归各自权利人所有。
+- **校验与安全**：Release 产物由 GitHub Actions 从公开源码自动构建（manifest 为 `asInvoker`，默认离线运行，暂未接入商业代码签名证书）；下载后可通过 `SHA256SUMS.txt` 或 `gh attestation verify PulseUART.exe --owner LiuLiu-QAQ` 校验来源与完整性，详见 [SECURITY.md](SECURITY.md)。

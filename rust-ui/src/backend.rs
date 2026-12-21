@@ -716,7 +716,7 @@ fn build_log_header(
     raw_file: Option<&str>,
 ) -> String {
     let mut header = String::new();
-    header.push_str("# PulseUART 2.2.0\r\n");
+    header.push_str(concat!("# PulseUART ", env!("CARGO_PKG_VERSION"), "\r\n"));
     header.push_str(&format!("# Started: {}\r\n", started_iso));
     header.push_str(&format!("# Port: {}\r\n", port_label));
     header.push_str(&format!(
