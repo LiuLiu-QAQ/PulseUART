@@ -219,6 +219,7 @@ PulseUART/
 - **[LiuLiu-QAQ](https://github.com/LiuLiu-QAQ)**（主作者）：项目起草 · 架构设计 · 协议集成
 - **[NoxiousKoala1](https://github.com/NoxiousKoala1)**（协作者）：界面优化 · 图标设计 · 协作维护
 - 界面视觉灵感参考 **[Argus](https://github.com/Ray-lea/Argus)**（未复用其源码或素材）；基于 **Rust**、[GPUI Kit](https://gpui-kit.com/)、[serialport-rs](https://github.com/serialport/serialport-rs) 等开源项目构建，完整依赖许可详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+- 感谢 linuxdo[https://linux.do/] 社区的各位佬友的支持。
 - **开源协议**：本项目源代码采用 [GNU GPL-3.0](LICENSE) 协议开源。作者头像图片保留各自原作者权利，不纳入代码 GPL-3.0 授权范围。
 - **免责声明**：PulseUART 为独立开源互操作工具，与 STMicroelectronics 无官方关联；相关名称与商标归各自权利人所有。
 - **校验与安全**：Release 产物由 GitHub Actions 从公开源码自动构建（manifest 为 `asInvoker`，默认离线运行，暂未接入商业代码签名证书）；下载后可通过 `SHA256SUMS.txt` 或 `gh attestation verify PulseUART.exe --owner LiuLiu-QAQ` 校验来源与完整性，详见 [SECURITY.md](SECURITY.md)。
